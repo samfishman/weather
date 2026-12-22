@@ -240,7 +240,7 @@ dialog.mapdlg { width: 100vw; height: 100dvh; max-width: 100vw; max-height: 100d
 .maplegend { position: absolute; z-index: 1000; left: 10px; bottom: 10px; max-width: min(360px, calc(100% - 20px)); max-height: 45%; overflow-y: auto; background: color-mix(in srgb, var(--surface) 92%, transparent); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: grid; gap: 8px; font-size: 11.5px; }
 .lg-row { display: grid; gap: 4px; }
 .lg-label { color: var(--text-2); text-transform: uppercase; letter-spacing: 0.1em; font-size: 10.5px; }
-.lg-ramp.radar { height: 8px; border-radius: 2px; background: linear-gradient(90deg, #88ddee, #0099cc, #0077aa, #ffee00, #ffaa00, #ff4400, #c10000, #ff00ff); }
+.lg-ramp.radar { height: 8px; min-width: 130px; border-radius: 2px; background: linear-gradient(90deg, #88ddee, #0099cc, #0077aa, #ffee00, #ffaa00, #ff4400, #c10000, #ff00ff); }
 .lg-ends { display: flex; justify-content: space-between; color: var(--text-3); font-size: 10.5px; }
 .lg-swatches { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--text-2); }
 .lg-sw { display: inline-flex; align-items: center; gap: 5px; }
