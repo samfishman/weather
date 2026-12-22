@@ -31,7 +31,7 @@ A weather dashboard for any location, with the features of OpenSnow's "My Locati
 | American AI Ens (AIGEFS) | `ncep_aigefs025` (ensemble mean) | latest |
 | European (ECMWF) | `ecmwf_ifs025` | last 3 |
 | European Ens (EPS) | `ecmwf_ifs025` ensemble (mean) | latest |
-| American (GFS) | `gfs_seamless` | last 3 |
+| American (GFS) | `gfs_global` | last 3 |
 | American AI (AIGFS) | `ncep_aigfs025` | last 3 |
 | American Blend (NBM) | `ncep_nbm_conus` (US only) | last 3 |
 | Canadian (GDPS) | `gem_global` | last 3 |
@@ -40,6 +40,8 @@ A weather dashboard for any location, with the features of OpenSnow's "My Locati
 | American Hi-Res (HRRR) | `gfs_hrrr` (US only) | last 3 synoptic runs |
 
 Past runs come from the [Single Runs API](https://open-meteo.com/en/docs/single-runs-api), and run times from each model's `meta.json`. Models with no data at a location are hidden.
+
+GFS uses `gfs_global` because `gfs_seamless` is HRRR for its first 48 hours in the US. Open-Meteo publishes GFS's upper-air levels (`ncep_gfs025`) an hour or two after its surface fields (`ncep_gfs013`), and a new GFS run shows up here once both are out: without the upper levels, snow at places near the snow level came out about a third too high.
 
 ## Main forecast and blend
 
@@ -52,7 +54,7 @@ Two URL options change this: `?blend=best_match` never uses NBM, and `?blend=med
 
 ## Snow level
 
-Snow level is the height where the wet-bulb temperature falls to +0.5 °C. That is the NWS Western Region standard ([TA 19-01](https://www.weather.gov/media/wrh/online_publications/TAs/TA1901.pdf)), which the National Blend of Models also uses. It is computed for every model run and hour from pressure-level temperature, humidity and geopotential height, plus the 2 m values at the forecast elevation. NBM supplies its own snow level (`snowfall_height`). When the whole column is colder than 0.5 °C, the level is extrapolated below the point at 6 °C/km. The method lives in `src/shared/snowlevel.ts`, with optional heavy-precip and windward-terrain adjustments that are off by default.
+Snow level is the height where the wet-bulb temperature falls to +0.5 °C. That is the NWS Western Region standard ([TA 19-01](https://www.weather.gov/media/wrh/online_publications/TAs/TA1901.pdf)), which the National Blend of Models also uses. It is computed for every model run and hour from pressure-level temperature, humidity and geopotential height, plus the 2 m values at the forecast elevation. NBM supplies its own snow level (`snowfall_height`). When the whole column is colder than 0.5 °C, the level is extrapolated below the point at 6 °C/km. AIGFS has no 2 m humidity, so its surface point uses the lowest level's. The method lives in `src/shared/snowlevel.ts`, with optional heavy-precip and windward-terrain adjustments that are off by default.
 
 Checked against NBM's snow level at four ski areas, the median difference was within about 300 ft. The gap from the freezing level ranged from about 400 ft in humid air to 3,600 ft in dry air.
 
@@ -72,7 +74,8 @@ For example, on Nov 3 2026 at Alta (9,895 ft) this gave 4" for days 1–5, with 
 ```
 browser ── /api/forecast?lat&lon ──► Worker ──► Open-Meteo (best match, NBM, meta.json, single runs, ensembles)
    │                                   └── caches: bundle 15 min, single runs 24 h (KV + memory)
-   │                                   └── part=main answers first, without the runs (they can take 30 s+)
+   │                                   └── part=main answers first, with the last bundle's runs or none
+   │                                   └── the full bundle waits up to 12 s for runs; the page asks again for late ones
    └── if the Worker gets 429 from Open-Meteo, the browser builds the same bundle itself
 ```
 

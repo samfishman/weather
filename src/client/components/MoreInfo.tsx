@@ -1,3 +1,4 @@
+import { useRef } from 'preact/hooks';
 import type { Bundle } from '../../shared/types';
 import { Icon } from '../icons';
 import { fmtAgo, fmtElevation, type Units } from '../format';
@@ -5,6 +6,7 @@ import type { BundleSource } from '../data';
 
 export function MoreInfo({ bundle, units, source, lat, lon }: { bundle: Bundle; units: Units; source: BundleSource; lat: number; lon: number }) {
   const { elevation } = bundle.location;
+  const explainer = useRef<HTMLDetailsElement>(null);
   return (
     <section class="section">
       <h2>About This Forecast</h2>
@@ -25,18 +27,26 @@ export function MoreInfo({ bundle, units, source, lat, lon }: { bundle: Bundle; 
             <span>
               Updated <b>{fmtAgo(bundle.generatedAt)}</b> from
               <br />
-              {bundle.runsStatus === 'pending' ? 'the main forecast' : `${bundle.runs.length} model runs`} via Open-Meteo{source === 'browser' ? ' (fetched by this browser)' : ''}
+              {!bundle.runs.length ? 'the main forecast' : `${bundle.runs.length} model runs`} via Open-Meteo{source === 'browser' ? ' (fetched by this browser)' : ''}
             </span>
           </div>
           <div class="info-item">
             <Icon name="info" size={22} />
-            <a href="#how-to-read" onClick={() => ((document.getElementById('how-to-read') as HTMLDetailsElement | null)!.open = true)}>
+            {/* A button, not a #link: the hash holds the selected day. */}
+            <button
+              class="linkbtn info-link"
+              onClick={() => {
+                const el = explainer.current!;
+                el.open = true;
+                el.scrollIntoView({ behavior: 'smooth' });
+              }}
+            >
               How to read this data
-            </a>
+            </button>
           </div>
         </div>
       </div>
-      <details class="card explainer" id="how-to-read">
+      <details class="card explainer" ref={explainer}>
         <summary>How to read this data</summary>
         <ul>
           <li><b>Now</b>, the 15-day strip and the hourly tabs come from the main forecast: in the US, NOAA's National Blend of Models (NBM), which corrects ~30 models against observations, for its ~11 days; elsewhere and after that, Open-Meteo's best match. Both are adjusted to the forecast point's elevation. They are model estimates, not station readings.</li>

@@ -11,8 +11,9 @@ import { Alerts } from './components/Alerts';
 import { SnowSummary } from './components/SnowSummary';
 import { Elevation } from './components/Elevation';
 import { Icon } from './icons';
+import { withRuns } from '../shared/bundle';
 import { loadBundle, type BundleSource } from './data';
-import type { Units } from './format';
+import { fmtAgo, type Units } from './format';
 import {
   dayFromHash,
   geolocate,
@@ -48,13 +49,25 @@ function storedUnits(): Units {
   }
 }
 
+function blendFromUrl(): BlendMode {
+  const b = new URLSearchParams(location.search).get('blend');
+  return b === 'median' || b === 'best_match' ? b : 'auto';
+}
+
+/** The page's URL for a place. `blend` (see README) stays in it from place to place. */
+function urlFor(place: Place, blendMode: BlendMode, day = 0): string {
+  const search = placeToSearch(place);
+  const blend = blendMode === 'auto' ? '' : `${search ? '&' : '?'}blend=${blendMode}`;
+  return `${location.pathname}${search}${blend}${day ? `#day${day}` : ''}`;
+}
+
 export function App() {
   const [place, setPlace] = useState<Place | null>(() => placeFromUrl());
   const [notice, setNotice] = useState<string | null>(null);
   const [units, setUnitsState] = useState<Units>(storedUnits);
   const [data, setData] = useState<{ bundle: Bundle; source: BundleSource; key: string } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
   const [day, setDay] = useState(dayFromHash);
   const [tab, setTab] = useState<HourlyTab>('temp');
   const [model, setModel] = useState<ModelChoice>('all');
@@ -68,8 +81,10 @@ export function App() {
   const [attempt, setAttempt] = useState(0);
   // Terrain elevation under the current point, for the elevation readout and as the default forecast elevation.
   const [terrain, setTerrain] = useState<{ key: string; m: number | null } | null>(null);
-  const blendParam = new URLSearchParams(location.search).get('blend');
-  const blendMode: BlendMode = blendParam === 'median' || blendParam === 'best_match' ? blendParam : 'auto';
+  const [blendMode, setBlendMode] = useState<BlendMode>(blendFromUrl);
+  // The last "Current Location" place, for the Back button, and a counter that lets a newer choice of place win over a slow geolocation.
+  const mine = useRef<Place | null>(null);
+  const choice = useRef(0);
 
   const setUnits = (u: Units) => {
     setUnitsState(u);
@@ -82,14 +97,19 @@ export function App() {
 
   const useMyLocation = async () => {
     setNotice(null);
+    const turn = ++choice.current;
     try {
       const { lat, lon } = await geolocate();
       const info = await reverseGeocode(lat, lon);
-      setPlace({ lat, lon, ...info, mine: true });
+      if (turn !== choice.current) return;
+      mine.current = { lat, lon, ...info, mine: true };
+      const url = urlFor(mine.current, blendMode);
+      if (url !== location.pathname + location.search) history.pushState(null, '', url);
+      setPlace(mine.current);
       setDay(0);
       setMarker(null);
-      history.pushState(null, '', location.pathname);
     } catch (e) {
+      if (turn !== choice.current) return;
       setNotice(`Couldn't get your location (${e instanceof Error ? e.message : e}). Search for any place above.`);
       setPlace((p) => p ?? DEFAULT_PLACE);
     }
@@ -98,9 +118,14 @@ export function App() {
   useEffect(() => {
     if (!place) useMyLocation();
     const onPop = () => {
-      const p = placeFromUrl();
-      if (p) setPlace(p);
+      // A URL without a place is the current-location page.
+      const p = placeFromUrl() ?? mine.current;
+      choice.current++;
+      setBlendMode(blendFromUrl());
+      if (!p) return void useMyLocation();
+      setPlace(p);
       setDay(dayFromHash());
+      setMarker(null);
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -123,19 +148,31 @@ export function App() {
   const key = place && forecastElevation !== undefined ? `${pointKey},${forecastElevation == null ? 'terrain' : Math.round(forecastElevation)},${blendMode}` : '';
   const loadKey = key && `${key}#${attempt}`;
   const lastLoad = useRef(0);
+  const shownRef = useRef<typeof data>(null);
   useEffect(() => {
     if (!place || !key) return;
     lastLoad.current = Date.now();
     const ctrl = new AbortController();
     const cancelled = () => ctrl.signal.aborted;
     setLoading(true);
-    setError(null);
+    setFailure(null);
     loadBundle(place.lat, place.lon, forecastElevation ?? null, blendMode, ctrl.signal, (r) => {
       if (cancelled()) return;
-      // Retrying a place keeps the runs on screen until the new ones arrive.
-      setData((d) => (r.bundle.runsStatus === 'pending' && d?.key === key && d.bundle.runsStatus !== 'pending' ? d : { ...r, key }));
+      const shown = shownRef.current;
+      const same = shown?.key === key ? shown.bundle : null;
+      // A page left open past midnight: days and hours are counted from the new day's start.
+      const hours = same ? (r.bundle.grid.start - same.grid.start) / r.bundle.grid.step : 0;
+      if (hours > 0) {
+        setDay((d) => Math.max(0, d - Math.round(hours / 24)));
+        setMarker((m) => (m == null || m < hours ? null : m - hours));
+      }
+      // Reloading a place keeps the runs on screen until as many new ones arrive.
+      const keep = same && r.bundle.runsStatus !== 'complete' && same.runs.length > r.bundle.runs.length;
+      const next = { ...r, bundle: keep ? withRuns(r.bundle, same) : r.bundle, key };
+      shownRef.current = next;
+      setData(next);
     })
-      .catch((e) => !cancelled() && setError(e instanceof Error ? e.message : String(e)))
+      .catch((e) => !cancelled() && setFailure({ key, message: e instanceof Error ? e.message : String(e) }))
       .finally(() => !cancelled() && setLoading(false));
     return () => ctrl.abort();
   }, [loadKey]);
@@ -166,18 +203,19 @@ export function App() {
   // Keep the URL shareable: place in the query, selected day in the hash.
   useEffect(() => {
     if (!place) return;
-    const blendQuery = blendMode === 'auto' ? '' : `${place.mine ? '?' : '&'}blend=${blendMode}`;
-    const url = `${location.pathname}${placeToSearch(place)}${blendQuery}${day ? `#day${day}` : ''}`;
+    const url = urlFor(place, blendMode, day);
     if (url !== location.pathname + location.search + location.hash) history.replaceState(null, '', url);
     document.title = place.mine ? 'Current Location | Isobar' : `${placeTitle(place)} | Isobar`;
-  }, [place, day]);
+  }, [place, day, blendMode]);
 
   const pick = (p: Place) => {
+    choice.current++;
+    setNotice(null);
     setPlace(p);
     setDay(0);
     setMarker(null);
     setMapOpen(false);
-    history.pushState(null, '', `${location.pathname}${placeToSearch(p)}`);
+    history.pushState(null, '', urlFor(p, blendMode));
   };
 
   const isFav = place ? favorites.some((f) => samePlace(f, place)) : false;
@@ -189,7 +227,10 @@ export function App() {
     saveFavorites(next);
   };
 
-  const bundle = data?.bundle;
+  const error = failure?.key === key ? failure.message : null;
+  // Another place's forecast stays up, dimmed, only while this one loads; if it fails, showing it here would be wrong.
+  const stale = !!data && data.key !== key;
+  const bundle = stale && error ? undefined : data?.bundle;
   const selectDay = (d: number) => {
     setDay(d);
     if (bundle) {
@@ -198,7 +239,6 @@ export function App() {
     }
   };
   const markerHour = bundle ? (marker ?? nowIndex(bundle)) : 0;
-  const stale = loading && data?.key !== key;
 
   return (
     <>
@@ -251,14 +291,18 @@ export function App() {
             )}
             {!error && !loading && Date.now() / 1000 - bundle.generatedAt > 40 * 60 && (
               <div class="banner banner-action">
-                <span>Showing the forecast from {Math.round((Date.now() / 1000 - bundle.generatedAt) / 60)} minutes ago; the weather service was busy.</span>
+                <span>Showing the forecast from {fmtAgo(bundle.generatedAt)}; the weather service was busy.</span>
                 <button class="pill" onClick={() => setAttempt((n) => n + 1)} disabled={loading}>Refresh</button>
               </div>
             )}
             <RightNow bundle={bundle} units={units} />
             <SnowSummary bundle={bundle} units={units} />
             <Daily bundle={bundle} units={units} day={Math.min(day, bundle.daily.time.length - 1)} onDay={selectDay} tab={tab} onTab={setTab} />
-            {bundle.runsStatus === 'pending' && !error && <div class="loading runs-loading">Loading model runs…</div>}
+            {loading && !error && !stale && bundle.runsStatus !== 'complete' && (
+              <div class={`loading runs-loading${bundle.runs.length ? ' slim' : ''}`}>
+                {!bundle.runs.length ? 'Loading model runs…' : bundle.runsStatus === 'pending' ? 'Updating model runs…' : 'Loading the rest of the model runs…'}
+              </div>
+            )}
             {bundle.runsStatus === 'pending' && error && (
               <div class="banner banner-action">
                 <span>Couldn't load the model runs: {friendlyError(error)}</span>
@@ -271,7 +315,7 @@ export function App() {
                 <button class="pill" onClick={() => setAttempt((n) => n + 1)}>Retry</button>
               </div>
             )}
-            {bundle.runsStatus !== 'pending' && (
+            {bundle.runs.length > 0 && (
               <>
                 <ForecastRange
                   bundle={bundle}

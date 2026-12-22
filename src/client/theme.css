@@ -561,7 +561,6 @@ a:hover { text-decoration-color: var(--link); }
   padding: 0 9px;
   border: 1px solid var(--border);
   border-radius: 0;
-  margin-left: -7px;
   background: var(--surface);
   color: var(--text-3);
   font-family: var(--cond);
@@ -571,7 +570,10 @@ a:hover { text-decoration-color: var(--link); }
   text-transform: uppercase;
   position: relative;
 }
-.vsep + .pill, .pill:first-child { margin-left: 0; border-radius: var(--radius) 0 0 var(--radius); }
+/* Neighbors share one border. */
+.pill + .pill { margin-left: -1px; }
+.elev-edit .pill + .pill { margin-left: -7px; } /* closes the row's 6px gap too */
+.vsep + .pill, .pill:first-child { border-radius: var(--radius) 0 0 var(--radius); }
 .pill:last-child, .pill:has(+ :not(.pill)) { border-radius: 0 var(--radius) var(--radius) 0; }
 .vsep + .pill:last-child, .vsep + .pill:has(+ :not(.pill)) { border-radius: var(--radius); }
 .pill:hover { background: var(--surface-2); color: var(--text); }
@@ -727,7 +729,10 @@ table.ptable { border-spacing: 1px; font-family: var(--cond); font-size: 11.5px;
 .info-item + .info-item { border-left: 1px solid var(--rule); }
 .info-item .ico { color: var(--text-3); }
 .info-item b { font-family: var(--mono); font-weight: 500; color: var(--text); }
-.info-item a { font-family: var(--mono); font-size: 12.5px; }
+.info-item a, .info-link { font-family: var(--mono); font-size: 12.5px; }
+.info-link { color: var(--link); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--link) 35%, transparent); text-underline-offset: 3px; }
+.info-link:hover { color: var(--link); text-decoration-color: var(--link); }
+details.explainer { scroll-margin-top: 64px; }
 details.explainer { margin-top: 10px; padding: 0; }
 details.explainer summary {
   list-style: none;
@@ -869,6 +874,7 @@ dialog.mapdlg { border-radius: var(--radius); background: var(--surface); box-sh
   .subtitle-link { padding: 6px 0; }
   .titlebar .iconbtn { align-self: flex-start; margin-top: 18px; }
   .scrollbtn { width: 30px; height: 30px; }
+  .elev-edit { flex-wrap: wrap; }
   /* Precip table: the lone "Precip (12 hr)" label adds nothing here, and a narrower name column shows more days. */
   .controls > span.pill { display: none; }
   .ptable .name { min-width: 0; padding: 0 6px; }
@@ -904,3 +910,8 @@ dialog.mapdlg { border-radius: var(--radius); background: var(--surface); box-sh
 .sn-foot { border-color: var(--rule); background: var(--well); }
 .sn-bar { border-radius: 2px 2px 0 0; }
 .sn-name { letter-spacing: 0; }
+
+/* On touch screens the 15-day strip swipes, and its arrow would only cover a day. */
+@media (hover: none) {
+  .scrollbtn { display: none; }
+}

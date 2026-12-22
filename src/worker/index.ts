@@ -2,10 +2,12 @@
 // from Open-Meteo and caches it. Responses from the Single Runs API never change for a given run, so they
 // are cached for a day. A bundle is fresh for 15 minutes; older copies are kept for a day and served when a
 // rebuild fails (Open-Meteo throttles bursts from the shared Workers IPs). `part=main` answers without waiting
-// for the model runs, unless a complete bundle is already cached. Only complete bundles are cached.
+// for the model runs: with a fresh complete bundle if there is one, else with a new main forecast and the runs from
+// an older bundle. A build that takes too long answers with the runs it has. Only complete bundles are cached.
 
-import { UpstreamError, buildBundle, fetchJsonVia, runComplete, type FetchJson } from '../shared/bundle';
-import type { BlendMode } from '../shared/types';
+import { RUNS_DEADLINE_MS, UpstreamError, buildBundle, fetchJsonVia, runComplete, withRuns, type FetchJson } from '../shared/bundle';
+import { MAX_ELEVATION, MIN_ELEVATION } from '../shared/openmeteo';
+import type { BlendMode, Bundle } from '../shared/types';
 
 interface Env {
   ASSETS: Fetcher;
@@ -16,6 +18,10 @@ const BUNDLE_TTL = 15 * 60;
 const STALE_TTL = 24 * 60 * 60;
 const RUN_TTL = 24 * 60 * 60;
 const META_TTL = 5 * 60;
+/** The main forecast is built twice on a first visit (part=main, then the full bundle); this saves the second fetch. */
+const FORECAST_TTL = 5 * 60;
+/** Responses kept in memory. A run is about 1 MB once parsed, and an isolate has 128 MB. */
+const MEMORY_ENTRIES = 48;
 
 // Per-isolate memory cache in front of KV.
 const memory = new Map<string, { expires: number; value: unknown }>();
@@ -28,8 +34,10 @@ function memGet<T>(key: string): T | undefined {
 }
 
 function memSet(key: string, value: unknown, ttl: number) {
-  if (memory.size > 200) memory.clear();
+  memory.delete(key);
   memory.set(key, { expires: Date.now() + ttl * 1000, value });
+  // Oldest first: a Map keeps insertion order.
+  while (memory.size > MEMORY_ENTRIES) memory.delete(memory.keys().next().value!);
 }
 
 async function sha(text: string): Promise<string> {
@@ -43,8 +51,7 @@ function cachedFetchJson(env: Env, ctx: ExecutionContext): FetchJson {
   return async (url) => {
     const isRun = url.startsWith('https://single-runs-api.');
     const isMeta = url.includes('/static/meta.json');
-    if (!isRun && !isMeta) return base(url);
-    const ttl = isRun ? RUN_TTL : META_TTL;
+    const ttl = isRun ? RUN_TTL : isMeta ? META_TTL : FORECAST_TTL;
     const key = `u2:${await sha(url)}`; // u2: u: entries may hold partly published runs
     const mem = memGet(key);
     if (mem !== undefined) return mem;
@@ -67,6 +74,14 @@ function cachedFetchJson(env: Env, ctx: ExecutionContext): FetchJson {
   };
 }
 
+/** A numeric query parameter, or null when it's missing or not a number. */
+function numberParam(params: URLSearchParams, name: string): number | null {
+  const text = params.get(name)?.trim();
+  if (!text) return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
 function json(body: unknown, status = 200, extra: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
     status,
@@ -76,42 +91,53 @@ function json(body: unknown, status = 200, extra: Record<string, string> = {}) {
 
 async function handleForecast(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const params = new URL(request.url).searchParams;
-  const lat = Number(params.get('lat'));
-  const lon = Number(params.get('lon'));
+  const lat = numberParam(params, 'lat') ?? NaN;
+  const lon = numberParam(params, 'lon') ?? NaN;
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
     return json({ error: 'lat and lon are required' }, 400);
   }
   const b = params.get('blend');
   const blendMode: BlendMode = b === 'median' || b === 'best_match' ? b : 'auto';
-  const elevParam = params.get('elev');
-  const elevation = elevParam != null && Number.isFinite(Number(elevParam)) ? Number(elevParam) : null;
+  const elevation = numberParam(params, 'elev');
+  if (elevation != null && (elevation < MIN_ELEVATION || elevation > MAX_ELEVATION)) return json({ error: 'elev is out of range' }, 400);
   // Round to ~1 km so nearby requests share a cache entry.
   const rlat = Math.round(lat * 100) / 100;
   const rlon = Math.round(lon * 100) / 100;
-  // A chosen elevation changes the forecast, so it is part of the key (to the nearest 10 m).
-  const elevKey = elevation == null ? 'terrain' : String(Math.round(elevation / 10) * 10);
-  const key = `b:v7:${rlat},${rlon}:${elevKey}:${blendMode}`;
+  // A chosen elevation changes the forecast, so it is part of the key.
+  const elevKey = elevation == null ? 'terrain' : String(Math.round(elevation));
+  const key = `b:v8:${rlat},${rlon}:${elevKey}:${blendMode}`;
 
   const headers = (cache: string, maxAge = BUNDLE_TTL) => ({
     'content-type': 'application/json; charset=utf-8',
-    'cache-control': `public, max-age=${maxAge}`,
+    'cache-control': `public, max-age=${Math.max(0, Math.round(maxAge))}`,
     'x-cache': cache,
   });
   const now = Date.now();
+  // The browser may keep a cached bundle only until the Worker itself would replace it.
+  const freshFor = (t: number) => BUNDLE_TTL - (now - t) / 1000;
   const mem = memGet<{ body: string; t: number }>(key);
-  if (mem && now - mem.t < BUNDLE_TTL * 1000) return new Response(mem.body, { headers: headers('memory') });
+  if (mem && freshFor(mem.t) > 0) return new Response(mem.body, { headers: headers('memory', freshFor(mem.t)) });
   let stale = mem;
   if (!stale && env.CACHE) {
     const kv = await env.CACHE.getWithMetadata<{ t: number }>(key);
     if (kv.value && kv.metadata?.t) {
       stale = { body: kv.value, t: kv.metadata.t };
       memSet(key, stale, STALE_TTL);
-      if (now - stale.t < BUNDLE_TTL * 1000) return new Response(stale.body, { headers: headers('kv') });
+      if (freshFor(stale.t) > 0) return new Response(stale.body, { headers: headers('kv', freshFor(stale.t)) });
     }
   }
 
   try {
-    const bundle = await buildBundle(rlat, rlon, { fetchJson: cachedFetchJson(env, ctx), blendMode, elevation, mainOnly: params.get('part') === 'main' });
+    const mainOnly = params.get('part') === 'main';
+    let bundle = await buildBundle(rlat, rlon, {
+      fetchJson: cachedFetchJson(env, ctx),
+      blendMode,
+      elevation,
+      mainOnly,
+      deadlineMs: RUNS_DEADLINE_MS,
+      onBackground: (rest) => ctx.waitUntil(rest),
+    });
+    if (mainOnly && stale) bundle = withRuns(bundle, JSON.parse(stale.body) as Bundle);
     const body = JSON.stringify(bundle);
     if (bundle.runsStatus !== 'complete') return new Response(body, { headers: { ...headers('miss'), 'cache-control': 'no-store' } });
     memSet(key, { body, t: now }, STALE_TTL);

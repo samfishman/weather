@@ -281,7 +281,7 @@ function HourlyChart({ bundle, units, day, tab }: { bundle: Bundle; units: Units
           <line x1={0} x2={width} y1={plotBottom} y2={plotBottom} stroke="var(--border)" stroke-width={1} />
           {hours.map((i, k) =>
             k % 3 === 0 ? (
-              <text key={`x${i}`} x={k * slot + slot / 2} y={CHART_H + 14} text-anchor="middle" font-size={11} fill="var(--text-3)">
+              <text key={`x${i}`} x={Math.max(10, k * slot + slot / 2)} y={CHART_H + 14} text-anchor="middle" font-size={11} fill="var(--text-3)">
                 {fmtHourShort(bundle.grid.start + i * bundle.grid.step, tz)}
               </text>
             ) : null,

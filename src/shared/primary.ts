@@ -11,8 +11,8 @@ import type { OpenMeteoHourly } from './openmeteo';
 export const CROSSFADE_HOURS = 12;
 
 const NUMERIC = [
-  'temperature_2m', 'apparent_temperature', 'precipitation_probability', 'precipitation', 'rain', 'showers',
-  'snowfall', 'wind_speed_10m', 'wind_gusts_10m', 'cloud_cover', 'relative_humidity_2m', 'cape',
+  'temperature_2m', 'apparent_temperature', 'precipitation_probability', 'precipitation',
+  'wind_speed_10m', 'wind_gusts_10m', 'cloud_cover', 'relative_humidity_2m', 'cape',
 ];
 const CATEGORICAL = ['weather_code', 'wind_direction_10m', 'is_day'];
 

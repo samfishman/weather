@@ -56,14 +56,15 @@ export const PERIOD_START_HOUR = 6;
 export type Period = [number, number];
 
 /**
- * Periods from the grid indices of each local midnight. Using real midnights keeps 6am and 6pm
- * right across daylight-saving changes (23- and 25-hour days).
+ * Periods from the grid indices of each local midnight. Clocks change between midnight and 6am, so on a
+ * 23- or 25-hour day 6am comes 5 or 7 hours after midnight.
  */
 export function periodBounds(dayStarts: number[]): Period[] {
+  const lengthOf = (k: number) => (k + 1 < dayStarts.length ? dayStarts[k + 1] - dayStarts[k] : 24);
+  const sixAm = dayStarts.map((d, k) => d + PERIOD_START_HOUR + lengthOf(k) - 24);
   const out: Period[] = [];
-  dayStarts.forEach((d, k) => {
-    const next = dayStarts[k + 1] ?? d + 24;
-    out.push([d + PERIOD_START_HOUR, d + PERIOD_START_HOUR + 12], [d + PERIOD_START_HOUR + 12, next + PERIOD_START_HOUR]);
+  sixAm.forEach((a, k) => {
+    out.push([a, a + 12], [a + 12, sixAm[k + 1] ?? a + 24]);
   });
   return out;
 }

@@ -1,5 +1,7 @@
 // Places: URL state, geolocation, place search and favorites.
 
+import { MAX_ELEVATION, MIN_ELEVATION } from '../shared/openmeteo';
+
 export interface Place {
   lat: number;
   lon: number;
@@ -70,6 +72,34 @@ function featureType(code: string | undefined): string {
   return FEATURE_TYPES.find(([re]) => re.test(code))?.[1] ?? 'Place';
 }
 
+async function geocode(name: string, signal?: AbortSignal): Promise<any[]> {
+  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=8&language=en&format=json`;
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const body: any = await res.json();
+  return body.results ?? [];
+}
+
+const REGION_NAMES = [US_STATES, CA_PROVINCES].flatMap((m) => Object.entries(m).flat()).map((s) => s.toLowerCase());
+
+/**
+ * Another spelling to try when a search finds nothing, or null. The geocoder knows "Mount Hood" and "St. Moritz" but
+ * not "Mt Hood" and "St Moritz", and needs a comma before a state or province: "Alta, UT", not "Alta UT".
+ */
+export function respell(query: string): string | null {
+  let q = query.replace(/\bmt\b\.?/i, 'Mount').replace(/\bft\b\.?/i, 'Fort').replace(/\bst\b(?!\.)/i, 'St.');
+  if (!q.includes(',')) {
+    const words = q.split(/\s+/);
+    // Region names run to three or four words ("District of Columbia").
+    for (let n = Math.min(4, words.length - 1); n > 0; n--) {
+      if (!REGION_NAMES.includes(words.slice(-n).join(' ').toLowerCase())) continue;
+      q = `${words.slice(0, -n).join(' ')}, ${words.slice(-n).join(' ')}`;
+      break;
+    }
+  }
+  return q === query ? null : q;
+}
+
 export async function searchPlaces(query: string, signal?: AbortSignal): Promise<SearchResult[]> {
   const q = query.trim();
   if (q.length < 2) return [];
@@ -82,10 +112,10 @@ export async function searchPlaces(query: string, signal?: AbortSignal): Promise
       return [{ lat, lon, name: `${lat.toFixed(3)}, ${lon.toFixed(3)}`, detail: 'Coordinates' }];
     }
   }
-  const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=8&language=en&format=json`;
-  const res = await fetch(url, { signal });
-  const body: any = await res.json();
-  return (body.results ?? []).map((r: any) => {
+  let results = await geocode(q, signal);
+  const respelled = results.length ? null : respell(q);
+  if (respelled) results = await geocode(respelled, signal);
+  return results.map((r: any) => {
     const region = shortRegion(r.admin1, r.country_code, r.country);
     const where = [r.admin1, r.country].filter(Boolean).join(', ');
     return {
@@ -145,15 +175,17 @@ export function placeFromUrl(): Place | null {
   const q = new URLSearchParams(location.search);
   const lat = Number(q.get('lat'));
   const lon = Number(q.get('lon'));
-  if (!q.has('lat') || !q.has('lon') || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (!q.get('lat') || !q.get('lon') || !(Math.abs(lat) <= 90) || !(Math.abs(lon) <= 180)) return null;
+  const elev = Number(q.get('elev'));
+  const hasElev = !!q.get('elev') && elev >= MIN_ELEVATION && elev <= MAX_ELEVATION;
   return {
     lat,
     lon,
     name: q.get('name') ?? `${lat.toFixed(3)}, ${lon.toFixed(3)}`,
     region: q.get('region') ?? undefined,
     countryCode: q.get('cc') ?? undefined,
-    elevation: q.has('elev') ? Number(q.get('elev')) : undefined,
-    elevationSource: (q.get('es') as ElevationSource | null) ?? (q.has('elev') ? 'listed' : undefined),
+    elevation: hasElev ? elev : undefined,
+    elevationSource: hasElev ? ((q.get('es') as ElevationSource | null) ?? 'listed') : undefined,
   };
 }
 

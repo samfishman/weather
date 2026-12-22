@@ -101,15 +101,16 @@ export function standardPressure(z: number): number {
 /** Snow level in metres above sea level, or null when it can't be computed. Never below 0. */
 export function snowLevel(profile: Profile, options: SnowLevelOptions = DEFAULT_SNOW_LEVEL_OPTIONS): number | null {
   const points: { z: number; v: number }[] = [];
-  if (profile.t2m != null && profile.rh2m != null) {
-    // Some runs publish surface pressure later than temperature (GFS beyond 48 h, for a while after each run).
-    const psfc = profile.psfc ?? standardPressure(profile.elevation);
-    points.push({ z: profile.elevation, v: wetBulb(profile.t2m, profile.rh2m, psfc) });
-  }
   // Pressure levels above the surface, ascending in height. Levels at or below ground are extrapolated by the model; skip them.
   const above = profile.levels
     .filter((l) => l.t != null && l.rh != null && l.z != null && l.z > profile.elevation + 20)
     .sort((a, b) => a.z! - b.z!);
+  // The surface temperature anchors the profile, so stand in for what a run lacks: AIGFS has no 2 m humidity (use the
+  // lowest level's), and surface pressure can come out later than temperature.
+  const rh2m = profile.rh2m ?? above[0]?.rh;
+  if (profile.t2m != null && rh2m != null) {
+    points.push({ z: profile.elevation, v: wetBulb(profile.t2m, rh2m, profile.psfc ?? standardPressure(profile.elevation)) });
+  }
   for (const l of above) points.push({ z: l.z!, v: wetBulb(l.t!, l.rh!, l.p) });
   if (!points.length) return null;
 
