@@ -1,6 +1,6 @@
 // Loads the bundle from the Worker, or builds it in the browser if the Worker can't reach Open-Meteo.
 
-import { buildBundle, fetchJsonVia, isTransient, type FetchJson } from '../shared/bundle';
+import { buildBundle, fetchJsonVia, isTransient, runComplete, type FetchJson } from '../shared/bundle';
 import type { BlendMode, Bundle } from '../shared/types';
 
 export type BundleSource = 'worker' | 'browser';
@@ -20,8 +20,7 @@ const browserFetch: FetchJson = async (url) => {
   if (runCache.has(url)) return runCache.get(url);
   const value: any = await base(url);
   // Only keep runs that came back complete; a run still being published can be partly empty.
-  const temps = Object.keys(value?.hourly ?? {}).filter((k) => k.startsWith('temperature_2m'));
-  if (temps.length && temps.every((k) => value.hourly[k].some((v: number | null) => v != null))) runCache.set(url, value);
+  if (runComplete(value)) runCache.set(url, value);
   return value;
 };
 

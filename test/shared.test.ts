@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { snowLevel, wetBulb } from '../src/shared/snowlevel';
+import { snowLevel, standardPressure, wetBulb } from '../src/shared/snowlevel';
 import { compass, lightningCategory, maxRange, periodBounds, periodOf, precipType, sumRange } from '../src/shared/derive';
 import { moonIllumination, moonPhaseName, moonTimes } from '../src/shared/moon';
 import { bestMatchUrl, levelsFor, singleRunUrl } from '../src/shared/openmeteo';
@@ -43,6 +43,15 @@ describe('snowLevel', () => {
     expect(snowLevel({ elevation: 1300, t2m: 3.5, rh2m: 100, psfc: 870, levels: [] })).toBeCloseTo(1800, -1);
     // Below the threshold at the surface: the level is under the point.
     expect(snowLevel({ elevation: 1300, t2m: -1, rh2m: 100, psfc: 870, levels: [] })).toBeLessThan(1300);
+  });
+  it('still works when a run has temperature but no surface pressure yet', () => {
+    // GFS publishes surface pressure and upper levels after its 2 m fields; until then a cold hour must still read as snow.
+    const cold = snowLevel({ elevation: 2600, t2m: -10, rh2m: 90, psfc: null, levels: [] });
+    expect(cold).not.toBeNull();
+    expect(cold!).toBeLessThan(2500);
+    expect(snowLevel({ elevation: 1300, t2m: 3.5, rh2m: 100, psfc: null, levels: [] })).toBeCloseTo(1800, -1);
+    expect(standardPressure(0)).toBeCloseTo(1013.25, 1);
+    expect(standardPressure(2600)).toBeCloseTo(737, 0);
   });
 });
 

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Bundle } from '../../shared/types';
 import { compass, maxRange, precipType, type Period } from '../../shared/derive';
 import { moonIllumination, moonPhaseName, moonTimes } from '../../shared/moon';
+import { snowFraction } from '../../shared/snow';
 import { Icon, WeatherIcon, precipChanceColor } from '../icons';
 import {
   fmtClock,
@@ -172,14 +173,15 @@ function HourlyChart({ bundle, units, day, tab }: { bundle: Bundle; units: Units
       }
       case 'pop': {
         const v = h.pop[i] ?? NaN;
-        const type = precipType(h.precip[i] ?? 0, h.snowLiquid[i] ?? 0);
+        // With no amount to go on, the snow level says what would fall.
+        const type = (h.precip[i] ?? 0) > 0 ? precipType(h.precip[i]!, h.snowLiquid[i] ?? 0) : precipType(1, snowFraction(bundle.location.elevation, h.snowLevel[i]));
         const color = v > 0 ? `var(--${type})` : 'var(--lightning-none)';
         return { i, v, label: [Number.isNaN(v) ? '' : String(Math.round(v))], color };
       }
       case 'wind': {
         const w = h.wind[i] == null ? NaN : toWind(h.wind[i]!, units);
         const g = h.gust[i] == null ? NaN : toWind(h.gust[i]!, units);
-        return { i, v: w, stack: Math.max(g, w), label: [compass(h.windDir[i]), String(Math.round(w)), `G${Math.round(g)}`], color: 'var(--sustained)' };
+        return { i, v: w, stack: Number.isNaN(g) ? undefined : Math.max(g, w), label: [compass(h.windDir[i]), String(Math.round(w)), Number.isNaN(g) ? '' : `G${Math.round(g)}`], color: 'var(--sustained)' };
       }
       case 'cloud':
         return { i, v: h.cloud[i] ?? NaN, label: [String(h.cloud[i] ?? '')], color: 'var(--accent)' };
@@ -197,7 +199,7 @@ function HourlyChart({ bundle, units, day, tab }: { bundle: Bundle; units: Units
   const vals = bars.flatMap((b) => [b.v, b.stack ?? NaN]).filter((v) => !Number.isNaN(v));
   let lo = 0;
   let hi = 100;
-  if (tab === 'temp' || tab === 'feels') {
+  if ((tab === 'temp' || tab === 'feels') && vals.length) {
     const mn = Math.min(...vals);
     const mx = Math.max(...vals);
     lo = Math.floor(mn - Math.max(6, (mx - mn) * 0.8));

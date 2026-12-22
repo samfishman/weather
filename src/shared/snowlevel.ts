@@ -93,11 +93,18 @@ function crossingHeight(points: { z: number; v: number }[], threshold: number): 
   return null;
 }
 
+/** Standard-atmosphere pressure (hPa) at a height (m). Wet-bulb barely depends on pressure, so this is a fine stand-in. */
+export function standardPressure(z: number): number {
+  return 1013.25 * (1 - 2.25577e-5 * z) ** 5.25588;
+}
+
 /** Snow level in metres above sea level, or null when it can't be computed. Never below 0. */
 export function snowLevel(profile: Profile, options: SnowLevelOptions = DEFAULT_SNOW_LEVEL_OPTIONS): number | null {
   const points: { z: number; v: number }[] = [];
-  if (profile.t2m != null && profile.rh2m != null && profile.psfc != null) {
-    points.push({ z: profile.elevation, v: wetBulb(profile.t2m, profile.rh2m, profile.psfc) });
+  if (profile.t2m != null && profile.rh2m != null) {
+    // Some runs publish surface pressure later than temperature (GFS beyond 48 h, for a while after each run).
+    const psfc = profile.psfc ?? standardPressure(profile.elevation);
+    points.push({ z: profile.elevation, v: wetBulb(profile.t2m, profile.rh2m, psfc) });
   }
   // Pressure levels above the surface, ascending in height. Levels at or below ground are extrapolated by the model; skip them.
   const above = profile.levels

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { BlendMode, Bundle } from '../shared/types';
 import { TopBar } from './components/TopBar';
 import { RightNow } from './components/RightNow';
@@ -37,6 +37,8 @@ function friendlyError(message: string): string {
 
 const DEFAULT_PLACE: Place = { lat: 37.7749, lon: -122.4194, name: 'San Francisco', region: 'CA', countryCode: 'US' };
 const UNITS_KEY = 'weather:units';
+/** A forecast older than this (the Worker's cache time) is fetched again when the page is looked at. */
+const REFRESH_AFTER_S = 15 * 60;
 
 function storedUnits(): Units {
   try {
@@ -120,8 +122,10 @@ export function App() {
   const elevationSource = place?.elevation != null ? (place.elevationSource ?? 'listed') : 'terrain';
   const key = place && forecastElevation !== undefined ? `${pointKey},${forecastElevation == null ? 'terrain' : Math.round(forecastElevation)},${blendMode}` : '';
   const loadKey = key && `${key}#${attempt}`;
+  const lastLoad = useRef(0);
   useEffect(() => {
     if (!place || !key) return;
+    lastLoad.current = Date.now();
     const ctrl = new AbortController();
     const cancelled = () => ctrl.signal.aborted;
     setLoading(true);
@@ -135,6 +139,23 @@ export function App() {
       .finally(() => !cancelled() && setLoading(false));
     return () => ctrl.abort();
   }, [loadKey]);
+
+  // A page left open (a phone tab, a laptop asleep) refreshes when it's looked at again, rather than showing an old forecast.
+  useEffect(() => {
+    const check = () => {
+      if (document.visibilityState !== 'visible' || !data || loading) return;
+      const stale = Date.now() / 1000 - data.bundle.generatedAt > REFRESH_AFTER_S;
+      if (stale && Date.now() - lastLoad.current > REFRESH_AFTER_S * 1000) setAttempt((n) => n + 1);
+    };
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('pageshow', check);
+    const t = setInterval(check, 60_000);
+    return () => {
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('pageshow', check);
+      clearInterval(t);
+    };
+  }, [data, loading]);
 
   const changeElevation = (m: number | null) => {
     if (!place) return;
@@ -228,7 +249,7 @@ export function App() {
                 <button class="pill" onClick={() => setAttempt((n) => n + 1)} disabled={loading}>Retry</button>
               </div>
             )}
-            {!error && Date.now() / 1000 - bundle.generatedAt > 40 * 60 && (
+            {!error && !loading && Date.now() / 1000 - bundle.generatedAt > 40 * 60 && (
               <div class="banner banner-action">
                 <span>Showing the forecast from {Math.round((Date.now() / 1000 - bundle.generatedAt) / 60)} minutes ago; the weather service was busy.</span>
                 <button class="pill" onClick={() => setAttempt((n) => n + 1)} disabled={loading}>Refresh</button>

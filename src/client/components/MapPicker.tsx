@@ -35,6 +35,9 @@ interface Pending {
   region?: string;
   countryCode?: string;
   days?: QuickDay[] | null;
+  /** The elevation that came with a searched or saved place, and where it came from. */
+  placeElevation?: number;
+  placeElevationSource?: Place['elevationSource'];
 }
 
 const fmtElev = (m: number | null, u: Units) => (m == null ? '–' : `${Math.round(toHeight(m, u)).toLocaleString('en-US')} ${heightUnit(u)}`);
@@ -315,7 +318,17 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
     const signal = getComputedStyle(document.documentElement).getPropertyValue('--signal').trim() || '#c5ec4a';
     pendingMarker.current = L.circleMarker([lat, lon], { radius: 9, color: '#111213', weight: 2, fillColor: signal, fillOpacity: 1 }).addTo(m);
     setPanel(false);
-    setPending({ lat, lon, terrain: null, name: saved ? saved.name : null, region: saved?.region, countryCode: saved?.countryCode, days: undefined });
+    setPending({
+      lat,
+      lon,
+      terrain: null,
+      name: saved ? saved.name : null,
+      region: saved?.region,
+      countryCode: saved?.countryCode,
+      days: undefined,
+      placeElevation: saved?.elevation,
+      placeElevationSource: saved?.elevationSource,
+    });
     setElevInput('');
     const [terrain, info] = await Promise.all([terrainElevation(lat, lon), saved ? Promise.resolve(saved) : reverseGeocode(lat, lon)]);
     const elevation = saved?.elevation ?? terrain;
@@ -356,7 +369,8 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
     setQuery('');
     setResults(null);
     map.current?.setView([r.lat, r.lon], 12);
-    choose(r.lat, r.lon);
+    // Keep the place's name and listed elevation rather than reverse-geocoding the point.
+    choose(r.lat, r.lon, r);
   };
 
   const locate = async () => {
@@ -375,7 +389,8 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
   const confirm = () => {
     if (!pending) return;
     const terrain = pending.terrain;
-    const isTerrain = typedM == null || (terrain != null && Math.abs(typedM - terrain) < 1);
+    const near = (a: number | null | undefined) => typedM != null && a != null && Math.abs(typedM - a) < 1;
+    const source = near(pending.placeElevation) ? (pending.placeElevationSource ?? 'custom') : typedM == null || near(terrain) ? 'terrain' : 'custom';
     onPick({
       lat: Number(pending.lat.toFixed(5)),
       lon: Number(pending.lon.toFixed(5)),
@@ -383,11 +398,12 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
       region: pending.region,
       countryCode: pending.countryCode,
       elevation: typedM != null ? Math.round(typedM * 10) / 10 : (terrain ?? undefined),
-      elevationSource: isTerrain ? 'terrain' : 'custom',
+      elevationSource: source,
     });
   };
 
   const differs = pending?.terrain != null && typedM != null && Math.abs(typedM - pending.terrain) >= 1;
+  const isListed = pending?.placeElevationSource === 'listed' && typedM != null && pending.placeElevation != null && Math.abs(typedM - pending.placeElevation) < 1;
   const frameTime = frames[frame] ? new Date(frames[frame].time * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
   const activeLegends = overlays.filter((k) => k === 'avalanche' || legends[k]?.length || k === 'radar' || k === 'usRadar');
 
@@ -542,7 +558,7 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
                 <input type="number" inputMode="numeric" value={elevInput} onInput={(e) => setElevInput((e.target as HTMLInputElement).value)} aria-label="Forecast elevation" />
                 {heightUnit(units)}
               </span>
-              <span class="pick-elev-note">{differs ? 'Custom: the forecast is adjusted to this height' : 'Terrain at this point'}</span>
+              <span class="pick-elev-note">{isListed ? `Listed elevation of ${pending.name}` : differs ? 'Custom: the forecast is adjusted to this height' : 'Terrain at this point'}</span>
             </label>
             <button class="pill active ms-go" onClick={confirm} disabled={pending.terrain == null && elevInput === ''}>
               Full forecast here

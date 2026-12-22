@@ -1,6 +1,6 @@
-import type { Bundle, Series } from '../../shared/types';
-import { MODEL_BY_KEY } from '../../shared/models';
-import { fmtDayTiny, fmtElevation, fmtHeight, fmtPrecip, toSnow, type Units } from '../format';
+import type { Bundle, Run, Series } from '../../shared/types';
+import { MODEL_BY_KEY, type ModelKey } from '../../shared/models';
+import { fmtDayShort, fmtDayTiny, fmtElevation, fmtHeight, fmtPrecip, toSnow, type Units } from '../format';
 import { bundlePeriods, dayStarts, nowIndex } from '../metrics';
 
 function sum(s: Series, a: number, b: number): number {
@@ -48,10 +48,13 @@ export function SnowSummary({ bundle, units }: { bundle: Bundle; units: Units })
     { label: 'Next 11–15 days', a: endOf(9), b: endOf(14) },
   ];
 
-  // The latest run of each model that covers the whole window. Ensembles carry no snow-level profile, so they sit this out.
-  const latest = bundle.runs.filter((r) => r.age === 0 && MODEL_BY_KEY[r.model].kind === 'deterministic');
+  // The newest run of each model that reaches the end of the window. ECMWF's 06Z and 18Z runs stop at 6 days, so its
+  // 00Z or 12Z run stands in further out. Ensembles carry no snow-level profile, so they sit this out.
+  const deterministic = bundle.runs.filter((r) => MODEL_BY_KEY[r.model].kind === 'deterministic').sort((a, b) => a.age - b.age);
   const range = (w: Window) => {
-    const totals = latest.filter((r) => r.snow[w.b - 1] != null).map((r) => sum(r.snow, w.a, w.b));
+    const newest = new Map<ModelKey, Run>();
+    for (const r of deterministic) if (r.snow[w.b - 1] != null && !newest.has(r.model)) newest.set(r.model, r);
+    const totals = [...newest.values()].map((r) => sum(r.snow, w.a, w.b));
     return totals.length >= 2 ? { min: Math.min(...totals), max: Math.max(...totals), n: totals.length } : null;
   };
 
@@ -90,7 +93,7 @@ export function SnowSummary({ bundle, units }: { bundle: Bundle; units: Units })
                       {amount(total, units)}
                       <span class="sn-unit">{unit(units)}</span>
                     </div>
-                    <div class="sn-range" title={r ? `Latest run of ${r.n} models` : undefined}>
+                    <div class="sn-range" title={r ? `Newest run of each of ${r.n} models that reaches this far` : undefined}>
                       {r ? `Models ${amount(r.min, units)}–${amount(r.max, units)}${unit(units)}` : bundle.runsStatus === 'pending' ? 'Models loading…' : 'Too few models'}
                     </div>
                   </div>
@@ -129,7 +132,9 @@ export function SnowSummary({ bundle, units }: { bundle: Bundle; units: Units })
         <div class="sn-foot">
           {lowest && (
             <span>
-              Lowest snow level {fmtHeight(lowest.level, units)} ({fmtDayTiny(bundle.grid.start + lowest.hour * bundle.grid.step, tz)})
+              {/* A column cold all the way down puts the level under the point, clamped at sea level. */}
+              {lowest.level < 30 ? 'Snow level down to sea level' : `Lowest snow level ${fmtHeight(lowest.level, units)}`} (
+              {fmtDayShort(bundle.grid.start + lowest.hour * bundle.grid.step, tz)})
             </span>
           )}
           {ratio != null && <span>Average snow ratio {ratio}:1</span>}

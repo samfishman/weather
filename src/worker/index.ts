@@ -4,7 +4,7 @@
 // rebuild fails (Open-Meteo throttles bursts from the shared Workers IPs). `part=main` answers without waiting
 // for the model runs, unless a complete bundle is already cached. Only complete bundles are cached.
 
-import { UpstreamError, buildBundle, fetchJsonVia, type FetchJson } from '../shared/bundle';
+import { UpstreamError, buildBundle, fetchJsonVia, runComplete, type FetchJson } from '../shared/bundle';
 import type { BlendMode } from '../shared/types';
 
 interface Env {
@@ -45,7 +45,7 @@ function cachedFetchJson(env: Env, ctx: ExecutionContext): FetchJson {
     const isMeta = url.includes('/static/meta.json');
     if (!isRun && !isMeta) return base(url);
     const ttl = isRun ? RUN_TTL : META_TTL;
-    const key = `u:${await sha(url)}`;
+    const key = `u2:${await sha(url)}`; // u2: u: entries may hold partly published runs
     const mem = memGet(key);
     if (mem !== undefined) return mem;
     if (isRun && env.CACHE) {
@@ -57,7 +57,7 @@ function cachedFetchJson(env: Env, ctx: ExecutionContext): FetchJson {
     }
     const value = await base(url);
     if (isRun && !runComplete(value)) {
-      // A run that is still being published can come back empty for some models; don't keep it.
+      // A run that is still being published can come back partly empty; keep it only briefly.
       memSet(key, value, META_TTL);
       return value;
     }
@@ -65,14 +65,6 @@ function cachedFetchJson(env: Env, ctx: ExecutionContext): FetchJson {
     if (isRun && env.CACHE) ctx.waitUntil(env.CACHE.put(key, JSON.stringify(value), { expirationTtl: ttl }));
     return value;
   };
-}
-
-/** True when every model in a Single Runs response has temperature data. */
-function runComplete(value: any): boolean {
-  const h = value?.hourly;
-  if (!h) return false;
-  const temps = Object.keys(h).filter((k) => k.startsWith('temperature_2m'));
-  return temps.length > 0 && temps.every((k) => (h[k] as (number | null)[]).some((v) => v != null));
 }
 
 function json(body: unknown, status = 200, extra: Record<string, string> = {}) {
@@ -98,7 +90,7 @@ async function handleForecast(request: Request, env: Env, ctx: ExecutionContext)
   const rlon = Math.round(lon * 100) / 100;
   // A chosen elevation changes the forecast, so it is part of the key (to the nearest 10 m).
   const elevKey = elevation == null ? 'terrain' : String(Math.round(elevation / 10) * 10);
-  const key = `b:v6:${rlat},${rlon}:${elevKey}:${blendMode}`;
+  const key = `b:v7:${rlat},${rlon}:${elevKey}:${blendMode}`;
 
   const headers = (cache: string, maxAge = BUNDLE_TTL) => ({
     'content-type': 'application/json; charset=utf-8',

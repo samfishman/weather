@@ -353,6 +353,36 @@ async function fetchRunGroup(
   }
 }
 
+/** Hours a variable may end before temperature and still count as fully published. */
+const PUBLISH_SLACK_HOURS = 12;
+
+/**
+ * True when a Single Runs response looks fully published: every model has temperature data, and every variable
+ * with any data runs as far as that model's temperature does. Open-Meteo publishes a run in pieces (GFS's surface
+ * pressure and upper levels can trail its 2 m fields by an hour or more), and a partial response must not be cached
+ * as if the run were final.
+ */
+export function runComplete(value: any): boolean {
+  const h = value?.hourly;
+  if (!h) return false;
+  const temps = Object.keys(h).filter((k) => k.startsWith('temperature_2m'));
+  if (!temps.length) return false;
+  const lastIndex = (xs: (number | null)[]) => {
+    for (let i = xs.length - 1; i >= 0; i--) if (xs[i] != null) return i;
+    return -1;
+  };
+  return temps.every((tk) => {
+    const suffix = tk.slice('temperature_2m'.length); // '' for one model, '_gfs_seamless' for several
+    const end = lastIndex(h[tk]);
+    if (end < 0) return false;
+    return Object.keys(h).every((k) => {
+      if (k === 'time' || !k.endsWith(suffix)) return true;
+      const last = lastIndex(h[k]);
+      return last < 0 || last >= end - PUBLISH_SLACK_HOURS;
+    });
+  });
+}
+
 /** A variable from another hourly response, aligned to `times` by timestamp. */
 function alignTo(times: number[], h: OpenMeteoHourly | undefined, name: string): (number | null)[] {
   if (!h?.[name]) return times.map(() => null);

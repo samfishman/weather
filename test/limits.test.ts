@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { UpstreamError, buildBundle, isTransient, limitConcurrency } from '../src/shared/bundle';
+import { UpstreamError, buildBundle, isTransient, limitConcurrency, runComplete } from '../src/shared/bundle';
 
 describe('limitConcurrency', () => {
   it('never runs more than the limit at once and runs everything', async () => {
@@ -113,5 +113,30 @@ describe('buildBundle without the model runs', () => {
         },
       }),
     ).rejects.toThrow('limit exceeded');
+  });
+});
+
+describe('runComplete', () => {
+  const series = (n: number, upTo: number) => Array.from({ length: n }, (_, i) => (i <= upTo ? 1 : null));
+  it('rejects a run whose surface pressure and upper levels are still being published', () => {
+    // GFS 12Z at Alta, an hour and a half after the run: 2 m fields out to 16 days, surface pressure to 48 h.
+    const partial = { hourly: { time: series(384, 383), temperature_2m: series(384, 383), surface_pressure: series(384, 48), temperature_700hPa: series(384, 48) } };
+    expect(runComplete(partial)).toBe(false);
+  });
+  it('accepts a full run, ignoring variables the model never has', () => {
+    const full = { hourly: { time: series(384, 383), temperature_2m: series(384, 383), surface_pressure: series(384, 383), temperature_750hPa: series(384, -1) } };
+    expect(runComplete(full)).toBe(true);
+  });
+  it('checks each model of a combined request on its own range', () => {
+    const h = {
+      time: series(384, 383),
+      temperature_2m_gfs_seamless: series(384, 383),
+      surface_pressure_gfs_seamless: series(384, 383),
+      temperature_2m_ncep_nbm_conus: series(384, 264),
+      snowfall_height_ncep_nbm_conus: series(384, 264),
+    };
+    expect(runComplete({ hourly: h })).toBe(true);
+    expect(runComplete({ hourly: { ...h, snowfall_height_ncep_nbm_conus: series(384, 100) } })).toBe(false);
+    expect(runComplete({ hourly: { ...h, temperature_2m_ncep_nbm_conus: series(384, -1) } })).toBe(false);
   });
 });

@@ -4,7 +4,7 @@ import { MODEL_BY_KEY, type ModelKey } from '../../shared/models';
 import { periodOf, type Period } from '../../shared/derive';
 import { Icon } from '../icons';
 import { fmtDate, fmtDayShort, fmtHourShort, fmtRun, heightUnit, toHeight, toWind, windUnit, type Units } from '../format';
-import { RANGE_METRICS, bundlePeriods, dayStarts, periodType, rangeLines, type Line, type RangeMetric } from '../metrics';
+import { RANGE_METRICS, bundlePeriods, chanceType, dayStarts, rangeLines, type Line, type RangeMetric } from '../metrics';
 
 export type ModelChoice = ModelKey | 'all';
 
@@ -425,7 +425,7 @@ export function ForecastRange({ bundle, units, model, onModel, days, onDays, met
       const pops = bundle.hourly.pop.slice(p[0], p[1]).filter((n): n is number => n != null);
       const pop = pops.length ? Math.max(...pops) : 0;
       if (pop <= 0) return;
-      const type = periodType(bundle.blend, p) ?? 'rain';
+      const type = chanceType(bundle, p);
       ctx.fillStyle = v(`--${type}`);
       const cx = x((p[0] + p[1]) / 2);
       const top = ly(pop);
