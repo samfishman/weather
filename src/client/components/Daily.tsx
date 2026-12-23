@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Bundle } from '../../shared/types';
 import { compass, maxRange, precipType, type Period } from '../../shared/derive';
 import { moonIllumination, moonPhaseName, moonTimes } from '../../shared/moon';
+import { snowFraction } from '../../shared/snow';
 import { Icon, WeatherIcon, precipChanceColor } from '../icons';
 import {
   fmtClock,
@@ -58,9 +59,14 @@ export function Daily({ bundle, units, day, onDay, tab, onTab }: Props) {
   };
   useEffect(updateArrows, [bundle]);
   useEffect(() => {
-    // Keep the selected day in view.
-    const el = strip.current?.children[day] as HTMLElement | undefined;
-    el?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+    // Keep the selected day in view, moving only the strip. scrollIntoView would also scroll the page to the strip.
+    const el = strip.current;
+    const card = el?.children[day];
+    if (!el || !card) return;
+    const box = el.getBoundingClientRect();
+    const c = card.getBoundingClientRect();
+    const by = c.left < box.left ? c.left - box.left : c.right > box.right ? c.right - box.right : 0;
+    if (by) el.scrollBy({ left: by, behavior: 'smooth' });
   }, [day]);
 
   const scroll = (dir: number) => strip.current?.scrollBy({ left: dir * strip.current.clientWidth * 0.8 });
@@ -167,14 +173,15 @@ function HourlyChart({ bundle, units, day, tab }: { bundle: Bundle; units: Units
       }
       case 'pop': {
         const v = h.pop[i] ?? NaN;
-        const type = precipType(h.precip[i] ?? 0, h.snowLiquid[i] ?? 0);
+        // With no amount to go on, the snow level says what would fall.
+        const type = (h.precip[i] ?? 0) > 0 ? precipType(h.precip[i]!, h.snowLiquid[i] ?? 0) : precipType(1, snowFraction(bundle.location.elevation, h.snowLevel[i]));
         const color = v > 0 ? `var(--${type})` : 'var(--lightning-none)';
         return { i, v, label: [Number.isNaN(v) ? '' : String(Math.round(v))], color };
       }
       case 'wind': {
         const w = h.wind[i] == null ? NaN : toWind(h.wind[i]!, units);
         const g = h.gust[i] == null ? NaN : toWind(h.gust[i]!, units);
-        return { i, v: w, stack: Math.max(g, w), label: [compass(h.windDir[i]), String(Math.round(w)), `G${Math.round(g)}`], color: 'var(--sustained)' };
+        return { i, v: w, stack: Number.isNaN(g) ? undefined : Math.max(g, w), label: [compass(h.windDir[i]), String(Math.round(w)), Number.isNaN(g) ? '' : `G${Math.round(g)}`], color: 'var(--sustained)' };
       }
       case 'cloud':
         return { i, v: h.cloud[i] ?? NaN, label: [String(h.cloud[i] ?? '')], color: 'var(--accent)' };
@@ -192,7 +199,7 @@ function HourlyChart({ bundle, units, day, tab }: { bundle: Bundle; units: Units
   const vals = bars.flatMap((b) => [b.v, b.stack ?? NaN]).filter((v) => !Number.isNaN(v));
   let lo = 0;
   let hi = 100;
-  if (tab === 'temp' || tab === 'feels') {
+  if ((tab === 'temp' || tab === 'feels') && vals.length) {
     const mn = Math.min(...vals);
     const mx = Math.max(...vals);
     lo = Math.floor(mn - Math.max(6, (mx - mn) * 0.8));
@@ -274,7 +281,7 @@ function HourlyChart({ bundle, units, day, tab }: { bundle: Bundle; units: Units
           <line x1={0} x2={width} y1={plotBottom} y2={plotBottom} stroke="var(--border)" stroke-width={1} />
           {hours.map((i, k) =>
             k % 3 === 0 ? (
-              <text key={`x${i}`} x={k * slot + slot / 2} y={CHART_H + 14} text-anchor="middle" font-size={11} fill="var(--text-3)">
+              <text key={`x${i}`} x={Math.max(10, k * slot + slot / 2)} y={CHART_H + 14} text-anchor="middle" font-size={11} fill="var(--text-3)">
                 {fmtHourShort(bundle.grid.start + i * bundle.grid.step, tz)}
               </text>
             ) : null,

@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type * as Leaflet from 'leaflet';
 import { Icon, WeatherIcon, precipChanceColor } from '../icons';
 import { fmtPrecip, fmtSnow, fmtTemp, heightUnit, tempUnit, toHeight, type Units } from '../format';
-import { geolocate, placeTitle, reverseGeocode, searchPlaces, terrainElevation, type Place, type SearchResult } from '../location';
-import { levelVars, levelsFor } from '../../shared/openmeteo';
+import { geolocate, placeTitle, reverseGeocode, terrainElevation, type Place, type SearchResult } from '../location';
+import { usePlaceSearch } from '../usePlaceSearch';
+import { MAX_ELEVATION, MIN_ELEVATION, levelVars, levelsFor } from '../../shared/openmeteo';
 import { snowLevel, type Profile } from '../../shared/snowlevel';
 import { codeForFraction, columnMax, hourSnow } from '../../shared/snow';
-import { AVALANCHE_SCALE, BASES, OVERLAYS, WEATHER_PANE, arcgisLegend, makeOverlay, radarFrames, type BaseKey, type LegendItem, type OverlayKey, type RadarFrame } from '../maplayers';
+import { AVALANCHE_SCALE, BASES, OVERLAYS, RADAR_TILES, WEATHER_PANE, arcgisLegend, makeOverlay, radarFrames, type BaseKey, type LegendItem, type OverlayKey, type RadarFrame } from '../maplayers';
 
 interface Props {
   open: boolean;
@@ -30,14 +31,18 @@ interface QuickDay {
 interface Pending {
   lat: number;
   lon: number;
-  terrain: number | null;
+  /** Undefined while it's looked up, null when it couldn't be. */
+  terrain: number | null | undefined;
   name: string | null;
   region?: string;
   countryCode?: string;
   days?: QuickDay[] | null;
+  /** The elevation that came with a searched or saved place, and where it came from. */
+  placeElevation?: number;
+  placeElevationSource?: Place['elevationSource'];
 }
 
-const fmtElev = (m: number | null, u: Units) => (m == null ? '–' : `${Math.round(toHeight(m, u)).toLocaleString('en-US')} ${heightUnit(u)}`);
+const fmtElev = (m: number | null | undefined, u: Units) => (m == null ? '–' : `${Math.round(toHeight(m, u)).toLocaleString('en-US')} ${heightUnit(u)}`);
 const fromDisplay = (v: number, u: Units) => (u === 'imperial' ? v / 3.28084 : v);
 const PREFS_KEY = 'weather:map';
 
@@ -112,6 +117,8 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
   const baseLayer = useRef<Leaflet.Layer | null>(null);
   const overlayLayers = useRef(new Map<OverlayKey, Leaflet.Layer>());
   const radarLayers = useRef<Leaflet.TileLayer[]>([]);
+  /** Counts chosen points, so a slow lookup for an earlier one is ignored. */
+  const choice = useRef(0);
   const pendingMarker = useRef<Leaflet.CircleMarker | null>(null);
   const currentMarker = useRef<Leaflet.CircleMarker | null>(null);
   const favLayer = useRef<Leaflet.LayerGroup | null>(null);
@@ -129,8 +136,6 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
   const [pending, setPending] = useState<Pending | null>(null);
   const [hover, setHover] = useState<{ lat: number; lon: number; elev: number | null } | null>(null);
   const [elevInput, setElevInput] = useState('');
-  const [query, setQuery] = useState('');
-  const [results, setResults] = useState<SearchResult[] | null>(null);
   const [locError, setLocError] = useState<string | null>(null);
   // Leaflet handlers are bound once, so they read the latest units through a ref.
   const unitsRef = useRef(units);
@@ -169,23 +174,24 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
       pane.style.zIndex = '350';
       pane.style.pointerEvents = 'none';
       L.control.zoom({ position: 'topright' }).addTo(m);
-      L.control.scale({ imperial: unitsRef.current === 'imperial', metric: unitsRef.current === 'metric', position: 'bottomright' }).addTo(m);
-      m.on('click', (e) => choose(e.latlng.lat, e.latlng.lng));
+      // Zoomed out, the map repeats; wrap() brings a point on a copy back to -180..180.
+      m.on('click', (e) => choose(e.latlng.wrap().lat, e.latlng.wrap().lng));
       // Terrain elevation under the cursor once it rests (mouse only).
       let timer: ReturnType<typeof setTimeout> | undefined;
       let ctrl: AbortController | undefined;
       m.on('mousemove', (e) => {
         clearTimeout(timer);
         ctrl?.abort();
-        const { lat, lng } = e.latlng;
+        const { lat, lng } = e.latlng.wrap();
         timer = setTimeout(async () => {
-          ctrl = new AbortController();
-          const elev = await terrainElevation(lat, lng, ctrl.signal);
-          setHover({ lat, lon: lng, elev });
+          const { signal } = (ctrl = new AbortController());
+          const elev = await terrainElevation(lat, lng, signal);
+          if (!signal.aborted) setHover({ lat, lon: lng, elev });
         }, 300);
       });
       m.on('mouseout', () => {
         clearTimeout(timer);
+        ctrl?.abort();
         setHover(null);
       });
       map.current = m;
@@ -196,6 +202,14 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
       cancelled = true;
     };
   }, [open]);
+
+  useEffect(() => {
+    const L = Lref.current;
+    const m = map.current;
+    if (!ready || !L || !m) return;
+    const scale = L.control.scale({ imperial: units === 'imperial', metric: units === 'metric', position: 'bottomright' }).addTo(m);
+    return () => void scale.remove();
+  }, [ready, units]);
 
   // Base map.
   useEffect(() => {
@@ -236,33 +250,46 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
     }
   }, [ready, overlays]);
 
-  // Animated radar: one tile layer per frame, shown in turn.
-  const radarOn = overlays.includes('radar');
+  // Animated radar: one tile layer per frame, shown in turn. Frames last two hours, so they're fetched each time
+  // the map opens and kept current while it's open.
+  const radarOn = open && overlays.includes('radar');
   useEffect(() => {
     const L = Lref.current;
     const m = map.current;
-    if (!ready || !L || !m) return;
-    if (!radarOn) {
+    if (!ready || !L || !m || !radarOn) return;
+    let cancelled = false;
+    let newest = 0;
+    const clear = () => {
       radarLayers.current.forEach((l) => l.remove());
       radarLayers.current = [];
-      setFrames([]);
-      return;
-    }
-    let cancelled = false;
-    radarFrames()
+    };
+    const load = () => radarFrames()
       .then((fs) => {
-        if (cancelled || !fs.length) return;
+        if (cancelled || !fs.length || fs[fs.length - 1].time === newest) return;
+        newest = fs[fs.length - 1].time;
+        clear();
         radarLayers.current = fs.map((f) =>
-          L.tileLayer(f.url, { pane: WEATHER_PANE, maxNativeZoom: 6, maxZoom: 19, opacity: 0, attribution: 'Radar © <a href="https://www.rainviewer.com/">RainViewer</a>' }).addTo(m),
+          L.tileLayer(f.url, { ...RADAR_TILES, pane: WEATHER_PANE, opacity: 0, attribution: 'Radar © <a href="https://www.rainviewer.com/">RainViewer</a>' }).addTo(m),
         );
         setFrames(fs);
         setFrame(fs.length - 1);
       })
       .catch(() => {});
+    load();
+    const t = setInterval(load, 5 * 60_000);
     return () => {
       cancelled = true;
+      clearInterval(t);
+      clear();
+      setFrames([]);
     };
   }, [ready, radarOn]);
+
+  // The other live layers show "latest" tiles, so fetch those again too.
+  useEffect(() => {
+    if (!open) return;
+    for (const key of ['usRadar', 'clouds'] as OverlayKey[]) (overlayLayers.current.get(key) as Leaflet.GridLayer | undefined)?.redraw();
+  }, [open]);
 
   useEffect(() => {
     radarLayers.current.forEach((l, i) => l.setOpacity(i === frame ? 0.7 : 0));
@@ -314,50 +341,56 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
     pendingMarker.current?.remove();
     const signal = getComputedStyle(document.documentElement).getPropertyValue('--signal').trim() || '#c5ec4a';
     pendingMarker.current = L.circleMarker([lat, lon], { radius: 9, color: '#111213', weight: 2, fillColor: signal, fillOpacity: 1 }).addTo(m);
+    if (!m.getBounds().contains([lat, lon])) m.setView([lat, lon]);
     setPanel(false);
-    setPending({ lat, lon, terrain: null, name: saved ? saved.name : null, region: saved?.region, countryCode: saved?.countryCode, days: undefined });
+    setPending({
+      lat,
+      lon,
+      terrain: undefined,
+      name: saved ? saved.name : null,
+      region: saved?.region,
+      countryCode: saved?.countryCode,
+      days: undefined,
+      placeElevation: saved?.elevation,
+      placeElevationSource: saved?.elevationSource,
+    });
+    const showElevation = (m: number) => setElevInput(String(Math.round(toHeight(m, unitsRef.current))));
     setElevInput('');
-    const [terrain, info] = await Promise.all([terrainElevation(lat, lon), saved ? Promise.resolve(saved) : reverseGeocode(lat, lon)]);
-    const elevation = saved?.elevation ?? terrain;
-    setPending((p) => (p && p.lat === lat && p.lon === lon ? { ...p, terrain, name: info.name, region: info.region, countryCode: info.countryCode } : p));
-    if (elevation != null) setElevInput(String(Math.round(toHeight(elevation, unitsRef.current))));
+    if (saved?.elevation != null) showElevation(saved.elevation);
+    const turn = ++choice.current;
+    const update = (found: Partial<Pending>) => turn === choice.current && setPending((p) => p && { ...p, ...found });
+    if (!saved) reverseGeocode(lat, lon).then(({ name, region, countryCode }) => update({ name, region, countryCode }));
+    const terrain = await terrainElevation(lat, lon);
+    if (turn !== choice.current) return;
+    update({ terrain });
+    if (saved?.elevation == null && terrain != null) showElevation(terrain);
   };
 
   // Refresh the quick outlook when the point or the typed elevation changes.
-  const typedM = elevInput.trim() !== '' && Number.isFinite(Number(elevInput)) ? fromDisplay(Number(elevInput), units) : null;
+  const typed = elevInput.trim() === '' ? NaN : fromDisplay(Number(elevInput), units);
+  const typedM = typed >= MIN_ELEVATION && typed <= MAX_ELEVATION ? typed : null;
+  const outlookElevation = typedM ?? pending?.terrain;
   useEffect(() => {
-    if (!pending) return;
+    if (!pending || outlookElevation === undefined) return; // Wait for the elevation rather than fetch twice.
     const ctrl = new AbortController();
     const t = setTimeout(async () => {
-      const days = await quickForecast(pending.lat, pending.lon, typedM ?? pending.terrain, ctrl.signal);
+      const days = await quickForecast(pending.lat, pending.lon, outlookElevation, ctrl.signal);
       if (!ctrl.signal.aborted) setPending((p) => (p && p.lat === pending.lat && p.lon === pending.lon ? { ...p, days } : p));
     }, 350);
     return () => {
       clearTimeout(t);
       ctrl.abort();
     };
-  }, [pending?.lat, pending?.lon, pending?.terrain, typedM]);
+  }, [pending?.lat, pending?.lon, outlookElevation]);
 
   // Search inside the map to jump somewhere, then tap to fine-tune.
-  useEffect(() => {
-    if (query.trim().length < 2) {
-      setResults(null);
-      return;
-    }
-    const ctrl = new AbortController();
-    const t = setTimeout(() => searchPlaces(query, ctrl.signal).then(setResults).catch(() => {}), 220);
-    return () => {
-      clearTimeout(t);
-      ctrl.abort();
-    };
-  }, [query]);
-
   const jump = (r: SearchResult) => {
-    setQuery('');
-    setResults(null);
     map.current?.setView([r.lat, r.lon], 12);
-    choose(r.lat, r.lon);
+    // Keep the place's name and listed elevation rather than reverse-geocoding the point.
+    choose(r.lat, r.lon, r);
   };
+
+  const { query, setQuery, found, pick: pickResult, submit } = usePlaceSearch(jump);
 
   const locate = async () => {
     setLocError(null);
@@ -375,7 +408,8 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
   const confirm = () => {
     if (!pending) return;
     const terrain = pending.terrain;
-    const isTerrain = typedM == null || (terrain != null && Math.abs(typedM - terrain) < 1);
+    const near = (a: number | null | undefined) => typedM != null && a != null && Math.abs(typedM - a) < 1;
+    const source = near(pending.placeElevation) ? (pending.placeElevationSource ?? 'custom') : typedM == null || near(terrain) ? 'terrain' : 'custom';
     onPick({
       lat: Number(pending.lat.toFixed(5)),
       lon: Number(pending.lon.toFixed(5)),
@@ -383,11 +417,12 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
       region: pending.region,
       countryCode: pending.countryCode,
       elevation: typedM != null ? Math.round(typedM * 10) / 10 : (terrain ?? undefined),
-      elevationSource: isTerrain ? 'terrain' : 'custom',
+      elevationSource: source,
     });
   };
 
   const differs = pending?.terrain != null && typedM != null && Math.abs(typedM - pending.terrain) >= 1;
+  const isListed = pending?.placeElevationSource === 'listed' && typedM != null && pending.placeElevation != null && Math.abs(typedM - pending.placeElevation) < 1;
   const frameTime = frames[frame] ? new Date(frames[frame].time * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
   const activeLegends = overlays.filter((k) => k === 'avalanche' || legends[k]?.length || k === 'radar' || k === 'usRadar');
 
@@ -399,12 +434,12 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
         </button>
         <div class="search mapdlg-search">
           <Icon name="search" size={16} />
-          <input type="search" placeholder="Jump to a place" value={query} onInput={(e) => setQuery((e.target as HTMLInputElement).value)} aria-label="Search the map" />
-          {results && (
+          <input type="search" placeholder="Jump to a place" value={query} onInput={(e) => setQuery((e.target as HTMLInputElement).value)} onKeyDown={(e) => e.key === 'Enter' && submit()} aria-label="Search the map" />
+          {found && (
             <div class="menu">
-              {results.length === 0 && <div class="menu-empty">No places found.</div>}
-              {results.map((r, i) => (
-                <button class="menu-item" key={i} onClick={() => jump(r)}>
+              {!found.list?.length && <div class="menu-empty">{found.list ? 'No places found.' : "Couldn't search just now."}</div>}
+              {found.list?.map((r, i) => (
+                <button class="menu-item" key={i} onClick={() => pickResult(r)}>
                   <span>
                     <div class="title">{placeTitle(r)}</div>
                     <div class="detail">{r.detail}</div>
@@ -542,9 +577,9 @@ export function MapPicker({ open, onClose, onPick, current, favorites, units }: 
                 <input type="number" inputMode="numeric" value={elevInput} onInput={(e) => setElevInput((e.target as HTMLInputElement).value)} aria-label="Forecast elevation" />
                 {heightUnit(units)}
               </span>
-              <span class="pick-elev-note">{differs ? 'Custom: the forecast is adjusted to this height' : 'Terrain at this point'}</span>
+              <span class="pick-elev-note">{isListed ? `Listed elevation of ${pending.name}` : differs ? 'Custom: the forecast is adjusted to this height' : 'Terrain at this point'}</span>
             </label>
-            <button class="pill active ms-go" onClick={confirm} disabled={pending.terrain == null && elevInput === ''}>
+            <button class="pill active ms-go" onClick={confirm} disabled={pending.terrain === undefined && elevInput === ''}>
               Full forecast here
             </button>
           </div>

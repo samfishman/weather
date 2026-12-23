@@ -1,5 +1,6 @@
 // Registry of the forecast models shown in Model Spread and Precip by Model Run.
 // `api` is the Open-Meteo model name; `meta` is the dataset whose meta.json gives run times.
+// GFS is `gfs_global`, not `gfs_seamless`: in the US the seamless version is HRRR for its first 48 hours.
 
 export type ModelKey =
   | 'aifs'
@@ -24,6 +25,8 @@ export interface ModelDef {
   kind: 'deterministic' | 'ensemble';
   api: string;
   meta: string;
+  /** Dataset with the model's upper-air levels, when Open-Meteo publishes them separately (and later). A run is used once both are out. */
+  metaUpper?: string;
   /** Hours between the runs we show. Hourly models are stepped by 6 h on synoptic hours. */
   stepHours: number;
   /** Rough bounding box [latMin, latMax, lonMin, lonMax] for regional models; outside it they aren't requested. */
@@ -40,7 +43,7 @@ export const MODELS: ModelDef[] = [
   { key: 'aigefs', label: 'American AI Ens (AIGEFS)', short: 'AIGEFS', flag: 'us', kind: 'ensemble', api: 'ncep_aigefs025', meta: 'ncep_aigefs025', stepHours: 6 },
   { key: 'ecmwf', label: 'European (ECMWF)', short: 'ECMWF', flag: 'eu', kind: 'deterministic', api: 'ecmwf_ifs025', meta: 'ecmwf_ifs025', stepHours: 6 },
   { key: 'eps', label: 'European Ens (EPS)', short: 'EPS', flag: 'eu', kind: 'ensemble', api: 'ecmwf_ifs025', meta: 'ecmwf_ifs025_ensemble', stepHours: 6 },
-  { key: 'gfs', label: 'American (GFS)', short: 'GFS', flag: 'us', kind: 'deterministic', api: 'gfs_seamless', meta: 'ncep_gfs013', stepHours: 6 },
+  { key: 'gfs', label: 'American (GFS)', short: 'GFS', flag: 'us', kind: 'deterministic', api: 'gfs_global', meta: 'ncep_gfs013', metaUpper: 'ncep_gfs025', stepHours: 6 },
   { key: 'aigfs', label: 'American AI (AIGFS)', short: 'AIGFS', flag: 'us', kind: 'deterministic', api: 'ncep_aigfs025', meta: 'ncep_aigfs025', stepHours: 6 },
   { key: 'nbm', label: 'American Blend (NBM)', short: 'NBM', flag: 'us', kind: 'deterministic', api: 'ncep_nbm_conus', meta: 'ncep_nbm_conus', stepHours: 6, domain: CONUS, nativeSnowLevel: true },
   { key: 'gdps', label: 'Canadian (GDPS)', short: 'GDPS', flag: 'ca', kind: 'deterministic', api: 'gem_global', meta: 'cmc_gem_gdps_15km', stepHours: 12 },

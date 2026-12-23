@@ -6,6 +6,7 @@ import {
   bestMatchUrl,
   ensembleUrl,
   levelsFor,
+  runLevelsFor,
   elevationUrl,
   metaUrl,
   nbmUrl,
@@ -44,6 +45,10 @@ export interface BuildOptions {
   elevation?: number | null;
   /** Build only the main forecast. The Single Runs API can take 30 seconds or more, so the page doesn't wait on it. */
   mainOnly?: boolean;
+  /** Return the runs that have arrived after this long (runsStatus 'partial') instead of waiting for a slow one. */
+  deadlineMs?: number;
+  /** Given the work still going when the deadline passes, so the caller can keep it alive to fill its cache. */
+  onBackground?: (rest: Promise<unknown>) => void;
 }
 
 interface Meta {
@@ -52,6 +57,9 @@ interface Meta {
 }
 
 const HOUR = 3600;
+
+/** How long a full build waits for the model runs before answering with those it has. Most take 1 to 3 seconds, but some take over 30. */
+export const RUNS_DEADLINE_MS = 12_000;
 
 /** Most Open-Meteo requests in flight at once. It rejects bursts with "Too many concurrent requests". */
 export const MAX_CONCURRENT = 4;
@@ -62,9 +70,22 @@ export async function buildBundle(lat: number, lon: number, opts: BuildOptions):
   const mainOnly = opts.mainOnly ?? false;
   const warnings: string[] = [];
   let runsMissing = false;
+  const deadline = opts.deadlineMs == null ? null : Date.now() + opts.deadlineMs;
+  const byDeadline = async <T>(work: Promise<T>, otherwise: T): Promise<T> => {
+    if (deadline == null) return work;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((resolve) => (timer = setTimeout(() => resolve('late'), Math.max(0, deadline - Date.now()))));
+    const first = await Promise.race([work.then((value) => ({ value })), late]);
+    clearTimeout(timer);
+    if (first !== 'late') return first.value;
+    runsMissing = true;
+    opts.onBackground?.(work);
+    return otherwise;
+  };
   const elevationHint =
     opts.elevation ?? (await fetchJson(elevationUrl(lat, lon)).then((r) => r.elevation?.[0] ?? null, () => null));
   const levels = levelsFor(elevationHint);
+  const runLevels = runLevelsFor(elevationHint);
   // A requested elevation is forecast exactly; otherwise Open-Meteo uses the terrain under the point.
   const pt = { lat, lon, elevation: opts.elevation ?? null };
 
@@ -83,7 +104,10 @@ export async function buildBundle(lat: number, lon: number, opts: BuildOptions):
         return null;
       });
   // Run times; a missing one drops that model.
-  const metaPromise = mainOnly ? Promise.resolve([]) : Promise.all(MODELS.map((m) => fetchJson(metaUrl(m.meta)).catch((): Meta | null => null)));
+  const metaOf = (dataset: string) => fetchJson(metaUrl(dataset)).catch((): Meta | null => null);
+  const metaPromise = mainOnly
+    ? Promise.resolve([])
+    : Promise.all(MODELS.map(async (m) => publishedMeta(...(await Promise.all([metaOf(m.meta), m.metaUpper ? metaOf(m.metaUpper) : null])))));
   const best = await bestPromise;
   const metas = await metaPromise;
   const nbm = await nbmPromise;
@@ -164,21 +188,22 @@ export async function buildBundle(lat: number, lon: number, opts: BuildOptions):
 
   const runs: Run[] = [];
   // Open-Meteo rejects too many heavy requests at once, so fetch three run times at a time.
-  await mapLimit([...wanted.entries()], 3, async ([init, models]) => {
+  const fetchRuns = mapLimit([...wanted.entries()], 3, async ([init, models]) => {
     // A run that can't be fetched costs only that run; the main forecast is already in hand.
-    const results = await fetchRunGroup(fetchJson, pt, init, models, levels).catch((e): [ModelDef, OpenMeteoHourly][] => {
+    const results = await fetchRunGroup(fetchJson, pt, init, models, runLevels).catch((e): [ModelDef, OpenMeteoHourly][] => {
       warnings.push(`Runs from ${new Date(init * 1000).toISOString()} unavailable: ${e.message ?? e}`);
       runsMissing = true;
       return [];
     });
     for (const [model, h] of results) {
       const age = runInits.get(model.key)!.indexOf(init);
-      runs.push(runFromHourly(model, init, age, h, models.length > 1 ? model.api : null, start, length, elevation, levels));
+      runs.push(runFromHourly(model, init, age, h, models.length > 1 ? model.api : null, start, length, elevation, runLevels));
     }
   });
+  await byDeadline(fetchRuns, undefined);
 
   // ---- Ensembles: mean of all members, latest run only ----
-  const ens = await ensemblePromise;
+  const ens = await byDeadline(ensemblePromise, null);
   if (ens) {
     ensembleModels.forEach((m) => {
       const run = ensembleRun(m, ens.hourly, start, length);
@@ -231,15 +256,40 @@ export async function buildBundle(lat: number, lon: number, opts: BuildOptions):
 }
 
 /**
+ * Run times for a model whose upper-air levels are a separate dataset: the newest run that has both. GFS's upper
+ * levels come out an hour or two after its surface fields, and without them snow level and snow ratio are guesses
+ * from the surface, a third too snowy where rain and snow are close. A missing or long-stalled upper dataset is ignored.
+ */
+export function publishedMeta(surface: Meta | null, upper: Meta | null): Meta | null {
+  const s = surface?.last_run_initialisation_time;
+  const u = upper?.last_run_initialisation_time;
+  if (!s || !u || s - u > 12 * HOUR) return surface;
+  return { ...surface, last_run_initialisation_time: Math.min(s, u) };
+}
+
+/**
+ * A main-only bundle carrying the model runs of an earlier bundle for the same point, so the page can show those
+ * while the new ones load. Unchanged when the earlier one is for another local day, whose hours don't line up.
+ */
+export function withRuns(main: Bundle, earlier: Bundle): Bundle {
+  if (!earlier.runs.length || earlier.grid.start !== main.grid.start || earlier.blendMode !== main.blendMode) return main;
+  return { ...main, runs: earlier.runs, models: earlier.models, blend: main.blendMode === 'median' ? earlier.blend : main.blend };
+}
+
+/**
  * Daily values from the hourly data, bucketed by real local days. Open-Meteo buckets its daily values
  * with today's UTC offset for the whole forecast, so after a daylight-saving change its days start at
  * 11pm or 1am. Hourly timestamps are true instants, so re-bucketing them fixes that.
  */
-function dailyFromHourly(h: OpenMeteoHourly, d: Record<string, (number | null)[]>, tz: string): Bundle['daily'] {
-  const hourOf = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' });
+export function dailyFromHourly(h: OpenMeteoHourly, d: Record<string, (number | null)[]>, tz: string): Bundle['daily'] {
+  // By date rather than by "hour 0", which doesn't exist on the day clocks go forward at midnight (Chile, Cuba).
+  const dateOf = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric' });
   const starts: number[] = [];
+  let date = '';
   h.time.forEach((t, i) => {
-    if (i === 0 || Number(hourOf.format(t * 1000)) === 0) starts.push(i);
+    const d = dateOf.format(t * 1000);
+    if (d !== date) starts.push(i);
+    date = d;
   });
   const out: Bundle['daily'] = { time: [], tmax: [], tmin: [], code: [], popMax: [], precip: [], sunrise: [], sunset: [] };
   const instants = (xs: (number | null)[] | undefined) => (xs ?? []).filter((x): x is number => x != null);
@@ -353,6 +403,37 @@ async function fetchRunGroup(
   }
 }
 
+/** Hours a variable may end before temperature and still count as fully published. */
+const PUBLISH_SLACK_HOURS = 12;
+
+/**
+ * True when a Single Runs response looks fully published: every model has temperature data, every variable with any
+ * data runs as far as that model's temperature does, and each model has what its snow level needs (upper-air
+ * temperatures, or its own snow level). Open-Meteo publishes a run in pieces (GFS's surface pressure and upper levels
+ * can trail its 2 m fields by an hour or more), and a partial response must not be cached as if the run were final.
+ */
+export function runComplete(value: any): boolean {
+  const h = value?.hourly;
+  if (!h) return false;
+  const temps = Object.keys(h).filter((k) => k.startsWith('temperature_2m'));
+  if (!temps.length) return false;
+  const lastIndex = (xs: (number | null)[]) => {
+    for (let i = xs.length - 1; i >= 0; i--) if (xs[i] != null) return i;
+    return -1;
+  };
+  return temps.every((tk) => {
+    const suffix = tk.slice('temperature_2m'.length); // '' for one model, '_gfs_seamless' for several
+    const end = lastIndex(h[tk]);
+    if (end < 0) return false;
+    const keys = Object.keys(h).filter((k) => k !== 'time' && k.endsWith(suffix));
+    const reaches = keys.map((k) => lastIndex(h[k]));
+    if (reaches.some((last) => last >= 0 && last < end - PUBLISH_SLACK_HOURS)) return false;
+    // A piece that isn't out at all has no data, like a variable the model never has. Upper air is the one that matters.
+    const upper = keys.map((k, i) => ({ k, last: reaches[i] })).filter(({ k }) => /^(temperature_\d+hPa|snowfall_height)/.test(k));
+    return !upper.length || upper.some(({ last }) => last >= 0);
+  });
+}
+
 /** A variable from another hourly response, aligned to `times` by timestamp. */
 function alignTo(times: number[], h: OpenMeteoHourly | undefined, name: string): (number | null)[] {
   if (!h?.[name]) return times.map(() => null);
@@ -401,7 +482,7 @@ function runFromHourly(
     out.temp[i] = round(temp[j]);
     const p = series('precipitation')?.[j] ?? null;
     const profile = profileAt(h, j, elevation, levels, api);
-    const level = native ? (native[j] ?? null) : snowLevel(profile);
+    const level = native?.[j] ?? snowLevel(profile);
     const s = hourSnow(p, elevation, level, columnMax(profile));
     out.precip[i] = round(p, 2);
     out.snow[i] = p == null ? null : round(s.depth, 2);

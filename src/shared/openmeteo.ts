@@ -6,16 +6,28 @@ const ENSEMBLE = 'https://ensemble-api.open-meteo.com/v1/ensemble';
 
 export const FORECAST_DAYS = 16;
 
+/** Forecast elevations accepted, m: from below the Dead Sea to above Everest. */
+export const MIN_ELEVATION = -500;
+export const MAX_ELEVATION = 9000;
+
 /** Pressure levels used for the snow level profile, with standard-atmosphere heights (m) to skip levels under the terrain. */
 const PRESSURE_LEVELS: [number, number][] = [
   [1000, 110], [950, 540], [925, 760], [900, 990], [850, 1460], [800, 1950],
   [750, 2470], [700, 3010], [650, 3590], [600, 4210], [550, 4870], [500, 5570],
 ];
 
+/** The levels the Single Runs API has. It returns the others empty for every model, at the cost of a third of the request. */
+const RUN_LEVELS = [1000, 925, 850, 700, 600, 500];
+
 /** Pressure levels worth requesting at this elevation: everything that can sit above the ground. */
 export function levelsFor(elevation: number | null): number[] {
   const floor = elevation == null ? -Infinity : elevation - 300;
   return PRESSURE_LEVELS.filter(([, z]) => z >= floor).map(([p]) => p);
+}
+
+/** levelsFor, for a past or current model run. */
+export function runLevelsFor(elevation: number | null): number[] {
+  return levelsFor(elevation).filter((p) => RUN_LEVELS.includes(p));
 }
 
 export function levelVars(levels: number[]): string[] {
@@ -48,8 +60,8 @@ const CURRENT_VARS = [
 ];
 
 const BEST_MATCH_HOURLY = [
-  'temperature_2m', 'apparent_temperature', 'precipitation_probability', 'precipitation', 'rain',
-  'showers', 'snowfall', 'weather_code', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m',
+  'temperature_2m', 'apparent_temperature', 'precipitation_probability', 'precipitation',
+  'weather_code', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m',
   'cloud_cover', 'relative_humidity_2m', 'cape', 'is_day', 'surface_pressure',
 ];
 
@@ -58,7 +70,7 @@ const DAILY_VARS = ['sunrise', 'sunset'];
 
 /** Hourly variables fetched for every model run. */
 export const RUN_HOURLY = [
-  'temperature_2m', 'relative_humidity_2m', 'surface_pressure', 'precipitation', 'snowfall',
+  'temperature_2m', 'relative_humidity_2m', 'surface_pressure', 'precipitation',
   'wind_speed_10m', 'wind_gusts_10m', 'cloud_cover',
 ];
 

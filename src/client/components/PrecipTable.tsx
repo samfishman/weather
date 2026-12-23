@@ -51,7 +51,7 @@ function rowCells(s: RunSeries, periods: Period[], storm: boolean): Cell[] {
       return { kind: 'empty' };
     }
     const mm = sumRange(s.precip, p);
-    if (mm == null || p[0] < first) return { kind: 'empty' };
+    if (mm == null || p[0] < first) return { kind: 'hatch' }; // Starts before the run does: unknown, not dry.
     if (mm < 0.25) {
       acc = 0;
       return { kind: 'empty' };
@@ -144,7 +144,7 @@ export function PrecipTable({ bundle, units, model, onModel, days, onDays, storm
         </div>
         <p class="note center" style={{ margin: '6px auto 14px' }}>
           Liquid precipitation per 12 hours ({units === 'imperial' ? 'inches' : 'mm'}), 6am to 6pm and 6pm to 6am local.
-          {storm ? ' Storm totals add up each run of wet periods.' : ''} N/A marks where a run ends.
+          {storm ? ' Storm totals add up each run of wet periods.' : ''} N/A marks where a run ends; hatched periods aren't covered.
         </p>
       </div>
     </section>

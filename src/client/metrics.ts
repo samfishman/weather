@@ -2,6 +2,7 @@
 
 import { MODEL_BY_KEY, type ModelKey } from '../shared/models';
 import { periodBounds, precipType, sumRange, type Period, type PrecipType } from '../shared/derive';
+import { snowFraction } from '../shared/snow';
 import type { Bundle, Run, RunSeries, Series } from '../shared/types';
 import { fmtRun, toHeight, toPrecip, toTemp, toWind, type Units } from './format';
 
@@ -114,6 +115,25 @@ export function periodType(s: RunSeries, period: Period): PrecipType | null {
   const sn = sumRange(s.snowLiquid, period);
   if (p == null || sn == null || p <= 0) return null;
   return precipType(p, sn);
+}
+
+/**
+ * Rain, mix or snow for a period of the main forecast, for coloring its precip chance. With no precip amount to go
+ * on, it follows where the snow level sits against the forecast point.
+ */
+export function chanceType(b: Bundle, period: Period): PrecipType {
+  const fromAmounts = periodType(b.blend, period);
+  if (fromAmounts) return fromAmounts;
+  let total = 0;
+  let n = 0;
+  for (let i = period[0]; i < period[1]; i++) {
+    const level = b.blend.snowLevel[i];
+    if (level == null) continue;
+    total += snowFraction(b.location.elevation, level);
+    n++;
+  }
+  if (!n) return 'rain';
+  return precipType(n, total);
 }
 
 /** First and last grid hours with data in a run. */

@@ -49,7 +49,7 @@ export function hourSnow(precipMm: number | null, elevation: number, level: numb
 }
 
 // WMO codes for the same intensity as rain and as snow.
-const RAIN_TO_SNOW: Record<number, number> = { 51: 71, 53: 71, 55: 73, 61: 71, 63: 73, 65: 75, 80: 85, 81: 85, 82: 86 };
+const RAIN_TO_SNOW: Record<number, number> = { 51: 71, 53: 71, 55: 73, 56: 71, 57: 73, 61: 71, 63: 73, 65: 75, 66: 71, 67: 75, 80: 85, 81: 85, 82: 86 };
 const SNOW_TO_RAIN: Record<number, number> = { 71: 61, 73: 63, 75: 65, 77: 61, 85: 80, 86: 82 };
 
 /** Makes a weather code agree with the rain or snow at this elevation (model codes follow the model's own terrain). */

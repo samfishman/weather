@@ -4,7 +4,7 @@ import { MODEL_BY_KEY, type ModelKey } from '../../shared/models';
 import { periodOf, type Period } from '../../shared/derive';
 import { Icon } from '../icons';
 import { fmtDate, fmtDayShort, fmtHourShort, fmtRun, heightUnit, toHeight, toWind, windUnit, type Units } from '../format';
-import { RANGE_METRICS, bundlePeriods, dayStarts, periodType, rangeLines, type Line, type RangeMetric } from '../metrics';
+import { RANGE_METRICS, bundlePeriods, chanceType, dayStarts, rangeLines, type Line, type RangeMetric } from '../metrics';
 
 export type ModelChoice = ModelKey | 'all';
 
@@ -89,6 +89,15 @@ function formatValue(metric: RangeMetric, v: number | null, units: Units): strin
       return `${(Math.round(v / step) * step).toLocaleString('en-US')} ${heightUnit(units)}`;
     }
   }
+}
+
+/** How far a model is from the blend: in degrees or percentage points where a percent change means nothing, else in percent. */
+function difference(metric: RangeMetric, value: number, blend: number): string | null {
+  const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
+  if (metric === 'temp') return `${signed(Math.round(value) - Math.round(blend))}°`;
+  if (metric === 'cloud') return `${signed(Math.round(value) - Math.round(blend))} pts`;
+  if (blend === 0) return null;
+  return `${signed(Math.round(((value - blend) / Math.abs(blend)) * 100))}%`;
 }
 
 export function ForecastRange({ bundle, units, model, onModel, days, onDays, metric, onMetric, marker, onMarker }: Props) {
@@ -285,16 +294,18 @@ export function ForecastRange({ bundle, units, model, onModel, days, onDays, met
     };
     ctx.textAlign = 'center';
     ctx.fillStyle = v('--text-3');
+    // Each label sits in the middle of its day's column. When they don't all fit, every second or third day gets one.
+    const dayLabel = (s: number) => (days === 1 ? fmtDate : fmtDayShort)(bundle.grid.start + s * bundle.grid.step, tz);
+    ctx.font = font(11);
+    const widest = Math.max(...starts.slice(0, days).map((s) => ctx.measureText(dayLabel(s)).width)) + 8;
+    const every = Math.max(1, Math.ceil(widest / ((plotW / xEnd) * 24)));
     starts.forEach((s, d) => {
-      if (s > xEnd || d >= days) return;
-      const t = bundle.grid.start + s * bundle.grid.step;
-      // Short ranges label the middle of the day; long ones label each midnight.
-      const cx = days <= 2 ? x(s + 12) : x(s);
-      place(days === 1 ? fmtDate(t, tz) : fmtDayShort(t, tz), cx, 11);
+      if (s >= xEnd || d >= days || d % every) return;
+      place(dayLabel(s), x(s + 12), 11);
     });
     if (days <= 3) {
       for (let i = 3; i < xEnd; i += 3) {
-        if (starts.includes(i) || (days <= 2 && starts.some((s) => i === s + 12))) continue;
+        if (starts.includes(i) || starts.some((s) => i === s + 12)) continue;
         place(fmtHourShort(bundle.grid.start + i * bundle.grid.step, tz), x(i), 10);
       }
     }
@@ -425,7 +436,7 @@ export function ForecastRange({ bundle, units, model, onModel, days, onDays, met
       const pops = bundle.hourly.pop.slice(p[0], p[1]).filter((n): n is number => n != null);
       const pop = pops.length ? Math.max(...pops) : 0;
       if (pop <= 0) return;
-      const type = periodType(bundle.blend, p) ?? 'rain';
+      const type = chanceType(bundle, p);
       ctx.fillStyle = v(`--${type}`);
       const cx = x((p[0] + p[1]) / 2);
       const top = ly(pop);
@@ -494,7 +505,7 @@ export function ForecastRange({ bundle, units, model, onModel, days, onDays, met
   const latestSelected = model !== 'all' ? lines.runs.find((l) => l.model === model && l.age === 0) : undefined;
   const selectedRun = model !== 'all' ? bundle.runs.find((r) => r.model === model && r.age === 0) : undefined;
   const selVal = latestSelected ? valueAt(latestSelected) : null;
-  const diff = selVal != null && blendValue != null && blendValue !== 0 ? ((selVal - blendValue) / Math.abs(blendValue)) * 100 : null;
+  const diff = selVal != null && blendValue != null ? difference(metric, selVal, blendValue) : null;
   const hoveredLine = hover?.lineId ? [lines.blend, ...lines.runs].find((l) => l.id === hover.lineId) : undefined;
 
   return (
@@ -567,7 +578,7 @@ export function ForecastRange({ bundle, units, model, onModel, days, onDays, met
                 <span class="keyline" style={{ background: 'var(--selected-line)' }} />
                 {MODEL_BY_KEY[model].short}
                 <span class="v">
-                  {diff != null && Number.isFinite(diff) && <span class="diff">{diff > 0 ? '+' : ''}{diff.toFixed(1)}%</span>}
+                  {diff && <span class="diff" title="Compared with the blend">{diff}</span>}
                   {formatValue(metric, selVal, units)}
                 </span>
               </div>

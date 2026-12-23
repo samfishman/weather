@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { Icon } from '../icons';
 import { heightUnit, toHeight, type Units } from '../format';
 import type { ElevationSource } from '../location';
+import { MAX_ELEVATION, MIN_ELEVATION } from '../../shared/openmeteo';
 
 interface Props {
   /** Elevation the forecast is for, m. */
@@ -20,7 +21,8 @@ const show = (m: number, u: Units) => `${Math.round(toHeight(m, u)).toLocaleStri
 export function Elevation({ forecast, source, terrain, placeName, units, onChange }: Props) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState('');
-  useEffect(() => setEditing(false), [forecast, source]);
+  useEffect(() => setEditing(false), [forecast, source, units]); // A typed number is in the units shown.
+  const limit = (m: number) => Math.round(toHeight(m, units));
 
   const sourceText =
     source === 'custom' ? 'set by you' : source === 'listed' ? `listed elevation of ${placeName}` : 'terrain at this point';
@@ -29,7 +31,7 @@ export function Elevation({ forecast, source, terrain, placeName, units, onChang
 
   const save = () => {
     const v = Number(value);
-    if (value.trim() === '' || !Number.isFinite(v)) return;
+    if (value.trim() === '' || !Number.isFinite(v) || v < limit(MIN_ELEVATION) || v > limit(MAX_ELEVATION)) return;
     onChange(units === 'imperial' ? v / 3.28084 : v);
   };
 
@@ -44,7 +46,7 @@ export function Elevation({ forecast, source, terrain, placeName, units, onChang
             save();
           }}
         >
-          <input type="number" inputMode="numeric" value={value} onInput={(e) => setValue((e.target as HTMLInputElement).value)} autoFocus aria-label="Forecast elevation" />
+          <input type="number" inputMode="numeric" min={limit(MIN_ELEVATION)} max={limit(MAX_ELEVATION)} value={value} onInput={(e) => setValue((e.target as HTMLInputElement).value)} autoFocus aria-label="Forecast elevation" />
           <span class="muted">{heightUnit(units)}</span>
           <button class="pill active" type="submit">Set</button>
           {terrain != null && source !== 'terrain' && (

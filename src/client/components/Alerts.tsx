@@ -38,7 +38,9 @@ async function fetchAlerts(lat: number, lon: number, signal: AbortSignal): Promi
   if (res.status === 400 || res.status === 404) return { status: 'outside' };
   if (!res.ok) return { status: 'failed' };
   const body: any = await res.json();
-  const alerts: NwsAlert[] = (body.features ?? []).map((f: any) => ({ ...f.properties, id: f.properties.id ?? f.id }));
+  const alerts: NwsAlert[] = (body.features ?? [])
+    .filter((f: any) => (f.properties.status ?? 'Actual') === 'Actual') // The feed also carries tests and exercises.
+    .map((f: any) => ({ ...f.properties, id: f.properties.id ?? f.id }));
   alerts.sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
   return { status: 'ok', alerts };
 }
@@ -64,17 +66,22 @@ export function Alerts({ lat, lon, tz }: { lat: number; lon: number; tz: string 
     const ctrl = new AbortController();
     const load = () =>
       fetchAlerts(lat, lon, ctrl.signal)
-        .then(setState)
-        .catch((e) => {
-          if (!ctrl.signal.aborted) setState({ status: 'failed' });
-          return e;
+        .catch((): State => ({ status: 'failed' }))
+        .then((next) => {
+          if (ctrl.signal.aborted) return;
+          // One failed refresh shouldn't take a warning off the page; the list drops alerts once they end.
+          setState((now) => (next.status === 'failed' && now.status === 'ok' ? { ...now } : next));
         });
     setState({ status: 'loading' });
     setOpen(null);
     load();
+    // Timers sleep in a background tab, so also check when the page is looked at again.
+    const onShow = () => document.visibilityState === 'visible' && load();
     const t = setInterval(load, REFRESH_MS);
+    document.addEventListener('visibilitychange', onShow);
     return () => {
       clearInterval(t);
+      document.removeEventListener('visibilitychange', onShow);
       ctrl.abort();
     };
   }, [lat, lon, attempt]);
@@ -88,11 +95,15 @@ export function Alerts({ lat, lon, tz }: { lat: number; lon: number; tz: string 
       </div>
     );
   }
-  if (!state.alerts.length) return <div class="alerts-none">No active NWS alerts here.</div>;
+  const active = state.alerts.filter((a) => {
+    const end = toUnix(a.ends ?? a.expires);
+    return end == null || end > Date.now() / 1000;
+  });
+  if (!active.length) return <div class="alerts-none">No active NWS alerts here.</div>;
 
   return (
     <section class="alerts" aria-label="Weather alerts">
-      {state.alerts.map((a) => {
+      {active.map((a) => {
         const isOpen = open === a.id;
         return (
           <div class={`alert sev-${a.severity.toLowerCase()}`} key={a.id}>

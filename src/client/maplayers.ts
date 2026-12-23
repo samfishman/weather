@@ -153,14 +153,20 @@ export interface RadarFrame {
   url: string;
 }
 
+/**
+ * Tile options for a radar frame. All 13 frames load at once and RainViewer limits requests per minute, so tiles are
+ * fetched only once the map settles. Its free tiles stop at zoom 6, which at 512 px is the map's zoom 7.
+ */
+export const RADAR_TILES = { tileSize: 512, zoomOffset: -1, maxNativeZoom: 7, maxZoom: 19, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 0 };
+
 /** The last ~2 hours of RainViewer radar frames (10-minute steps). */
 export async function radarFrames(): Promise<RadarFrame[]> {
   const res = await fetch('https://api.rainviewer.com/public/weather-maps.json');
   const d: any = await res.json();
   return (d.radar?.past ?? []).map((f: { time: number; path: string }) => ({
     time: f.time,
-    // 256 px tiles, color scheme 2, smoothed, with snow shown in its own colors.
-    url: `${d.host}${f.path}/256/{z}/{x}/{y}/2/1_1.png`,
+    // 512 px tiles (a quarter as many as at 256), color scheme 2, smoothed, with snow shown in its own colors.
+    url: `${d.host}${f.path}/512/{z}/{x}/{y}/2/1_1.png`,
   }));
 }
 
